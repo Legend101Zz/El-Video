@@ -1,0 +1,12 @@
+{
+  "target": { "duration_s": [21, 60] },
+  "ops": [
+    { "op": "keep", "t": [41.2, 46.8] },
+    { "op": "keep", "t": [8.0, 19.5] },
+    { "op": "reorder", "order": ["shot_003", "shot_001", "shot_007"] },
+    { "op": "remove_silence", "min_gap_s": 0.6 },
+    { "op": "remove_filler", "words": ["um", "uh", "like"] },
+    { "op": "caption", "t": [0.0, 3.2], "text": "we switched to the new formula", "style": "kinetic" },
+    { "op": "overlay_text", "t": [0.0, 3.0], "text": "50% OFF", "position": "top", "style": "cta" }
+  ]
+}

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# El-Video working files
+*.mp4
+*.mov
+*.wav
+footage_index.json
+edit_plan.json
+out.mp4
+tests/fixtures/*.mp4
+.cache/
+keyframes/
+
+# models
+*.bin
+*.safetensors
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

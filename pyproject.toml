@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "elvideo"
+version = "0.1.0"
+description = "Shot-level text index + typed edit-plan + deterministic ffmpeg render for agent-driven video editing"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+  "scenedetect[opencv]>=0.6.4",   # shot boundary detection
+  "faster-whisper>=1.0.0",         # local transcription with word timestamps
+  "opencv-python>=4.9.0",          # quality metrics (Laplacian sharpness, exposure)
+  "numpy>=1.26",
+  "pydantic>=2.6",                 # edit-plan schema / validation
+  "jsonschema>=4.21",              # validate against schemas/*.json
+]
+
+[project.optional-dependencies]
+# Local keyframe captioner (default). Heavy; install only if using moondream.
+caption = [
+  "transformers>=4.40",
+  "torch>=2.2",
+  "pillow>=10.0",
+  "einops",
+]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.4",
+]
+
+[project.scripts]
+elvideo = "elvideo.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["elvideo*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
