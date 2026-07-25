@@ -6,6 +6,8 @@ The Captioner protocol keeps the captioner behind an interface so a cloud VLM
 
 from __future__ import annotations
 
+import os
+import subprocess
 from typing import Protocol, runtime_checkable
 
 
@@ -19,17 +21,58 @@ class Captioner(Protocol):
 class MoondreamCaptioner:
     """Local, free captioner using moondream2 on CPU/MPS.
 
-    TODO(kimi): lazy-load the model (transformers) on first call so importing
-    this module stays cheap. Prompt: "Describe this video frame in one short
-    sentence." Cache the model on the instance.
+    The model and tokenizer are lazy-loaded on the first ``caption()`` call so
+    importing this module does not pull in torch/transformers.
     """
+
+    PROMPT = "Describe this video frame in one short sentence."
 
     def __init__(self, device: str = "auto") -> None:
         self.device = device
         self._model = None
+        self._tokenizer = None
+
+    def _load(self):
+        if self._model is not None:
+            return
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        # Accept the user's Hugging Face token whether they named it HF or HF_TOKEN.
+        if "HF" in os.environ and "HF_TOKEN" not in os.environ:
+            os.environ["HF_TOKEN"] = os.environ["HF"]
+
+        device = self.device
+        if device == "auto":
+            device = "mps" if torch.backends.mps.is_available() else "cpu"
+
+        kwargs = {"trust_remote_code": True}
+        if device == "mps":
+            kwargs["dtype"] = torch.float16
+
+        model = AutoModelForCausalLM.from_pretrained(
+            "vikhyatk/moondream2",
+            **kwargs,
+        )
+        self._model = model.to(device)
+        self._tokenizer = AutoTokenizer.from_pretrained(
+            "vikhyatk/moondream2",
+            trust_remote_code=True,
+        )
+        self.device = device
 
     def caption(self, image_path: str) -> str:
-        raise NotImplementedError
+        from PIL import Image
+
+        self._load()
+        image = Image.open(image_path).convert("RGB")
+        enc_image = self._model.encode_image(image)
+        answer = self._model.answer_question(
+            enc_image,
+            self.PROMPT,
+            self._tokenizer,
+        )
+        return answer.strip().rstrip(".").lower()
 
 
 class NullCaptioner:
@@ -49,9 +92,17 @@ def get_captioner(name: str = "moondream") -> Captioner:
 
 
 def extract_keyframe(video_path: str, t: float, out_path: str) -> str:
-    """Extract a single representative frame at time ``t`` to ``out_path`` (PNG).
-
-    TODO(kimi): shell out to ffmpeg: ``-ss {t} -i {video} -frames:v 1 {out}``.
-    Use the shot midpoint as ``t`` in the builder. Return out_path.
-    """
-    raise NotImplementedError
+    """Extract a single representative frame at time ``t`` to ``out_path`` (PNG)."""
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-ss", str(t),
+            "-i", video_path,
+            "-frames:v", "1",
+            "-q:v", "2",
+            out_path,
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return out_path

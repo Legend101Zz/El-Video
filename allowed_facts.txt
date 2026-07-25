@@ -1,0 +1,2 @@
+# Optional verified facts that are allowed in captions/overlays even if they do
+# not appear verbatim in the transcript.

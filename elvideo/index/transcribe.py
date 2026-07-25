@@ -15,12 +15,18 @@ class Word:
 def transcribe(video_path: str, model: str = "small") -> list[Word]:
     """Transcribe audio to a flat word-level list.
 
-    TODO(kimi): use faster_whisper.WhisperModel(model, device="auto",
-    compute_type="int8"). Call model.transcribe(video_path, word_timestamps=True)
-    and flatten segments -> words. d = word.end - word.start. Lowercase-normalise
-    a copy for filler matching but keep original casing in ``w``.
+    Uses faster_whisper locally with word-level timestamps. Word casing is kept
+    as spoken; callers lowercase for filler matching when needed.
     """
-    raise NotImplementedError
+    from faster_whisper import WhisperModel
+
+    whisper = WhisperModel(model, device="auto", compute_type="int8")
+    segments, _ = whisper.transcribe(video_path, word_timestamps=True)
+    words: list[Word] = []
+    for seg in segments:
+        for w in seg.words:
+            words.append(Word(t=w.start, d=w.end - w.start, w=w.word.strip()))
+    return words
 
 
 def words_in_range(words: list[Word], t_start: float, t_end: float) -> str:

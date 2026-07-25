@@ -16,12 +16,12 @@ def test_valid_plan_parses():
 
 
 def test_end_before_start_rejected():
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         EditPlan.model_validate({"ops": [{"op": "cut", "t": [5.0, 5.0]}]})
 
 
 def test_empty_ops_rejected():
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         EditPlan.model_validate({"ops": []})
 
 
@@ -33,5 +33,5 @@ def test_v2_op_rejected(tmp_path):
 
 
 def test_caption_requires_text():
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError):
         EditPlan.model_validate({"ops": [{"op": "caption", "t": [0.0, 1.0]}]})

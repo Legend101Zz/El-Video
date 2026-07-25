@@ -9,7 +9,7 @@ for the JSON-Schema mirror and AGENT.md for the op reference.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -38,7 +38,7 @@ class KeepOp(BaseModel):
     t: TimeRange
 
     @model_validator(mode="after")
-    def _v(self) -> "KeepOp":
+    def _v(self) -> KeepOp:
         _check_range(self.t)
         return self
 
@@ -48,7 +48,7 @@ class CutOp(BaseModel):
     t: TimeRange
 
     @model_validator(mode="after")
-    def _v(self) -> "CutOp":
+    def _v(self) -> CutOp:
         _check_range(self.t)
         return self
 
@@ -75,7 +75,7 @@ class CaptionOp(BaseModel):
     style: Literal["kinetic", "plain"] = "kinetic"
 
     @model_validator(mode="after")
-    def _v(self) -> "CaptionOp":
+    def _v(self) -> CaptionOp:
         _check_range(self.t)
         return self
 
@@ -88,21 +88,13 @@ class OverlayTextOp(BaseModel):
     style: Literal["title", "cta", "plain"] = "plain"
 
     @model_validator(mode="after")
-    def _v(self) -> "OverlayTextOp":
+    def _v(self) -> OverlayTextOp:
         _check_range(self.t)
         return self
 
 
 Op = Annotated[
-    Union[
-        KeepOp,
-        CutOp,
-        ReorderOp,
-        RemoveSilenceOp,
-        RemoveFillerOp,
-        CaptionOp,
-        OverlayTextOp,
-    ],
+    KeepOp | CutOp | ReorderOp | RemoveSilenceOp | RemoveFillerOp | CaptionOp | OverlayTextOp,
     Field(discriminator="op"),
 ]
 
@@ -123,7 +115,7 @@ class EditPlan(BaseModel):
     ops: list[Op] = Field(min_length=1)
 
     @classmethod
-    def load(cls, path: str) -> "EditPlan":
+    def load(cls, path: str) -> EditPlan:
         """Load and validate an edit-plan JSON file. Raises on invalid plans."""
         import json
 

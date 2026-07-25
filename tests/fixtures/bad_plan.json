@@ -1,0 +1,8 @@
+{
+  "target": { "duration_s": [2, 10] },
+  "ops": [
+    { "op": "keep", "t": [0.0, 4.7063] },
+    { "op": "caption", "t": [0.0, 1.5], "text": "Hello and welcome", "style": "kinetic" },
+    { "op": "overlay_text", "t": [3.0, 4.0], "text": "$99 off", "position": "top", "style": "cta" }
+  ]
+}

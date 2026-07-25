@@ -21,7 +21,7 @@ dependencies = [
 [project.optional-dependencies]
 # Local keyframe captioner (default). Heavy; install only if using moondream.
 caption = [
-  "transformers>=4.40",
+  "transformers>=4.40,<5.0",
   "torch>=2.2",
   "pillow>=10.0",
   "einops",

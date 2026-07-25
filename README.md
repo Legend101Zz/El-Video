@@ -87,4 +87,9 @@ El-Video/
 - **v2 (schema reserves op names, no rework):** reframe-to-vertical (9:16 / 1:1, subject-aware), music + auto-ducking, b-roll / image insert, brand-kit overlays, diffusion pixel-edits as an optional agent tool.
 
 ## Status
-Scaffold + specs + stubs. Implementation is done by an agent (opencode + kimi-k3) against `AGENT.md` and the schemas. See `docs/NEXT_SESSION_PROMPT.md`.
+**v1 implemented.** All stubs are filled: `index` builds a shot-level text index with faster-whisper + local moondream2 captions, `render` resolves and executes a typed edit-plan with ffmpeg, and `validate` runs deterministic fact/brand/technical hard gates. Unit and golden-file tests pass.
+
+Notes on this implementation:
+- `transformers` is capped to `<5.0` so moondream2’s custom config is recognized.
+- macOS users need an ffmpeg build with `libass` and `libfreetype`; the default Homebrew `ffmpeg` does not include them, so `ffmpeg-full` was installed and linked for development.
+- The sample fixture is generated on demand by `tests/fixtures/generate_sample.py` and is gitignored.
