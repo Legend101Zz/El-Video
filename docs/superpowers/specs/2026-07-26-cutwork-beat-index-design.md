@@ -84,15 +84,29 @@ in.mp4
 ### The beat
 
 The editing atom changes from `shot` (a visual cut boundary) to `beat` (a
-speech-complete span). Beats are derived by taking scene cuts and Gemini's
-semantic segmentation, then **snapping every boundary forward or backward to the
-nearest sentence end** in the word-level transcript, within a tolerance window.
-Where a span contains no speech (b-roll, silent product footage) the scene-cut
-boundary is kept and `speech_complete` is `false`.
+speech-complete span).
 
-This single abstraction serves both target verticals: dialogue-driven review
-content snaps to sentences; silent visual-first footage (food, property) falls
-back to scene cuts.
+> **Correction, made during implementation.** This section originally specified
+> deriving beats by *snapping scene cuts to the nearest sentence end within a
+> tolerance*. Implemented and measured against the real footage, that failed:
+> the 7-minute review has **117 scene cuts against 23 sentences** (median shot
+> 2.68s, median sentence 8.62s), and only 25 of 116 cuts had a sentence end
+> within 1.5s. Snapping left 92 of 111 beats still mid-sentence — barely better
+> than the 99 of 117 it started from. A sentence *contains* several cuts; the
+> containment runs the opposite way to what the spec assumed.
+
+Beats are therefore derived **from the transcript**: each sentence becomes a
+beat, using the word-level timestamps. Scene cuts are used only to subdivide
+stretches where nobody is speaking. Gaps shorter than `min_silent_beat_s` are
+absorbed into the preceding beat so a breath between sentences does not become
+an edit point and the beat list stays contiguous.
+
+On the same footage this gives 117 cuts → 31 beats, with 23 of the 24 beats
+containing speech ending on a complete sentence (96%, against 9% for snapping).
+
+This single abstraction still serves both target verticals: dialogue-driven
+content is sentence-derived, and silent visual-first footage (food, property)
+has no transcript to derive from, so it falls back to scene cuts entirely.
 
 ```json
 {

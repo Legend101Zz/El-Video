@@ -1,8 +1,47 @@
 {
-  "target": { "duration_s": [2, 10] },
+  "target": {
+    "duration_s": [
+      15,
+      35
+    ]
+  },
   "ops": [
-    { "op": "keep", "t": [0.0, 4.7063] },
-    { "op": "caption", "t": [0.0, 1.5], "text": "Hello and welcome", "style": "kinetic" },
-    { "op": "overlay_text", "t": [3.0, 4.0], "text": "50 % off", "position": "top", "style": "cta" }
+    {
+      "op": "reframe",
+      "aspect": "9:16",
+      "mode": "subject"
+    },
+    {
+      "op": "keep",
+      "t": [
+        0.72,
+        9.64
+      ]
+    },
+    {
+      "op": "keep",
+      "t": [
+        19.0,
+        29.22
+      ]
+    },
+    {
+      "op": "caption",
+      "t": [
+        0.72,
+        5.0
+      ],
+      "text": "This is the new Volkswagen Tiguan",
+      "style": "kinetic"
+    },
+    {
+      "op": "caption",
+      "t": [
+        19.0,
+        21.12
+      ],
+      "text": "They should probably ditch that name if you ask me.",
+      "style": "kinetic"
+    }
   ]
 }

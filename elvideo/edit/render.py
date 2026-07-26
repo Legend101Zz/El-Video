@@ -417,8 +417,8 @@ def reframe_crop(
     crop_w = min(crop_w, _even(width))
     crop_h = min(crop_h, _even(height))
 
-    x = int(round(cx * width - crop_w / 2))
-    y = int(round(cy * height - crop_h / 2))
+    x = round(cx * width - crop_w / 2)
+    y = round(cy * height - crop_h / 2)
     x = max(0, min(x, width - crop_w))
     y = max(0, min(y, height - crop_h))
     return crop_w, crop_h, x, y
@@ -601,7 +601,9 @@ def _measure_loudnorm(
         args += ["-i", timeline.music["track"]]
     args += ["-filter_complex", graph, "-map", "[aout]", "-f", "null", "-"]
 
-    result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    result = subprocess.run(
+        args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False
+    )
     if result.returncode != 0:
         return None
     match = re.search(r"\{\s*\"input_i\".*?\}", result.stderr, re.DOTALL)

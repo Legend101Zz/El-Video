@@ -72,6 +72,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
     from elvideo.validate import Report
     from elvideo.validate.brand import check_brand
     from elvideo.validate.facts import check_facts
+    from elvideo.validate.sync import check_sync
     from elvideo.validate.technical import check_technical
 
     plan = EditPlan.load(args.plan)
@@ -83,20 +84,24 @@ def cmd_validate(args: argparse.Namespace) -> int:
             allowed = fh.read()
     brand_cfg = None
     if args.brand:
-        import yaml  # optional; document in pyproject if used
+        import yaml
 
         with open(args.brand) as fh:
             brand_cfg = yaml.safe_load(fh)
 
     report = Report([
         check_facts(plan, idx, allowed),
+        check_sync(plan, idx),
         check_brand(plan, brand_cfg),
-        check_technical(args.output, plan),
+        *check_technical(args.output, plan),
     ])
     for f in report.findings:
         mark = "PASS" if f.ok else "FAIL"
         print(f"[{mark}] {f.validator}: {f.reason}")
     if not report.passed:
+        # stdout is flushed first so the findings and the verdict stay in order
+        # when an agent captures the two streams separately.
+        sys.stdout.flush()
         print("\nEXPORT BLOCKED — fix the plan and re-render.", file=sys.stderr)
         return 1
     print("\nAll gates passed.")

@@ -3,14 +3,19 @@
   "$id": "https://el-video/schemas/edit_plan.schema.json",
   "title": "EditPlan",
   "type": "object",
-  "required": ["ops"],
+  "required": [
+    "ops"
+  ],
   "properties": {
     "target": {
       "type": "object",
       "properties": {
         "duration_s": {
           "type": "array",
-          "items": { "type": "number", "minimum": 0 },
+          "items": {
+            "type": "number",
+            "minimum": 0
+          },
           "minItems": 2,
           "maxItems": 2,
           "description": "[min, max] target output duration window"
@@ -25,69 +30,163 @@
         "oneOf": [
           {
             "type": "object",
-            "required": ["op", "t"],
+            "required": [
+              "op",
+              "t"
+            ],
             "properties": {
-              "op": { "const": "keep" },
-              "t": { "$ref": "#/$defs/timerange" }
+              "op": {
+                "const": "keep"
+              },
+              "t": {
+                "$ref": "#/$defs/timerange"
+              }
             },
             "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op", "t"],
+            "required": [
+              "op",
+              "t"
+            ],
             "properties": {
-              "op": { "const": "cut" },
-              "t": { "$ref": "#/$defs/timerange" }
+              "op": {
+                "const": "cut"
+              },
+              "t": {
+                "$ref": "#/$defs/timerange"
+              }
             },
             "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op", "order"],
+            "required": [
+              "op",
+              "order"
+            ],
             "properties": {
-              "op": { "const": "reorder" },
-              "order": { "type": "array", "items": { "type": "string", "pattern": "^shot_[0-9]+$" }, "minItems": 1 }
+              "op": {
+                "const": "reorder"
+              },
+              "order": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^shot_[0-9]+$"
+                },
+                "minItems": 1
+              }
             },
             "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op"],
+            "required": [
+              "op"
+            ],
             "properties": {
-              "op": { "const": "remove_silence" },
-              "min_gap_s": { "type": "number", "exclusiveMinimum": 0, "default": 0.6 }
+              "op": {
+                "const": "remove_silence"
+              },
+              "min_gap_s": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "default": 0.6
+              }
             },
             "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op"],
+            "required": [
+              "op"
+            ],
             "properties": {
-              "op": { "const": "remove_filler" },
-              "words": { "type": "array", "items": { "type": "string" }, "default": ["um", "uh", "like", "you know"] }
+              "op": {
+                "const": "remove_filler"
+              },
+              "words": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [
+                  "um",
+                  "uh",
+                  "like",
+                  "you know"
+                ]
+              }
             },
             "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op", "t", "text"],
+            "required": [
+              "op",
+              "t",
+              "text"
+            ],
             "properties": {
-              "op": { "const": "caption" },
-              "t": { "$ref": "#/$defs/timerange" },
-              "text": { "type": "string", "minLength": 1 },
-              "style": { "type": "string", "enum": ["kinetic", "plain"], "default": "kinetic" }
+              "op": {
+                "const": "caption"
+              },
+              "t": {
+                "$ref": "#/$defs/timerange"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "style": {
+                "type": "string",
+                "enum": [
+                  "kinetic",
+                  "plain"
+                ],
+                "default": "kinetic"
+              }
             },
             "additionalProperties": false
           },
           {
             "type": "object",
-            "required": ["op", "t", "text"],
+            "required": [
+              "op",
+              "t",
+              "text"
+            ],
             "properties": {
-              "op": { "const": "overlay_text" },
-              "t": { "$ref": "#/$defs/timerange" },
-              "text": { "type": "string", "minLength": 1 },
-              "position": { "type": "string", "enum": ["top", "center", "bottom"], "default": "bottom" },
-              "style": { "type": "string", "enum": ["title", "cta", "plain"], "default": "plain" }
+              "op": {
+                "const": "overlay_text"
+              },
+              "t": {
+                "$ref": "#/$defs/timerange"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "position": {
+                "type": "string",
+                "enum": [
+                  "top",
+                  "center",
+                  "bottom"
+                ],
+                "default": "bottom"
+              },
+              "style": {
+                "type": "string",
+                "enum": [
+                  "title",
+                  "cta",
+                  "plain"
+                ],
+                "default": "plain"
+              }
             },
             "additionalProperties": false
           }
@@ -99,10 +198,66 @@
   "$defs": {
     "timerange": {
       "type": "array",
-      "items": { "type": "number", "minimum": 0 },
+      "items": {
+        "type": "number",
+        "minimum": 0
+      },
       "minItems": 2,
       "maxItems": 2,
       "description": "[start_s, end_s] with end > start"
+    },
+    "reframe": {
+      "type": "object",
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "op": {
+          "const": "reframe"
+        },
+        "aspect": {
+          "enum": [
+            "9:16",
+            "1:1",
+            "4:5",
+            "16:9"
+          ],
+          "default": "9:16"
+        },
+        "mode": {
+          "enum": [
+            "subject",
+            "center"
+          ],
+          "default": "subject"
+        }
+      }
+    },
+    "music": {
+      "type": "object",
+      "required": [
+        "op",
+        "track"
+      ],
+      "properties": {
+        "op": {
+          "const": "music"
+        },
+        "track": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gain_db": {
+          "type": "number",
+          "maximum": 0,
+          "default": -18
+        },
+        "duck": {
+          "type": "boolean",
+          "default": true
+        }
+      }
     }
-  }
+  },
+  "description": "Ordered list of typed edit ops. EVERY time value is SOURCE time (a timestamp in the original video); the renderer maps captions and overlays onto the output timeline itself."
 }

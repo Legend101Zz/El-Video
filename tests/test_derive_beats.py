@@ -12,6 +12,8 @@ scene cuts only subdivide stretches where nobody is talking.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 from elvideo.index.beats import derive_beats, is_speech_complete
 
 # "Hello world."  0.0-1.0   |  "This is fine."  1.5-2.8  |  "More text."  3.5-4.5
@@ -40,7 +42,7 @@ def test_every_spoken_beat_is_speech_complete():
 
 def test_beats_are_contiguous_with_no_holes():
     beats = derive_beats(SCENE_CUTS, WORDS, duration=6.0)
-    for (_, end), (start, _) in zip(beats, beats[1:]):
+    for (_, end), (start, _) in pairwise(beats):
         assert end == start
 
 

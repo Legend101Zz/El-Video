@@ -1,70 +1,41 @@
-"""Beat construction: scene cuts snapped to sentence boundaries.
+"""Beat records: speech completeness and assembly.
 
-Regression origin: on a real 7-minute review, 105 of 116 scene-cut boundaries
-(91%) landed mid-sentence. Because `reorder` reorders these units, reordering
-talking-head footage garbled the speech almost every time. Beats snap to
-sentence ends so every unit is a whole thought.
+Beat *derivation* is covered in test_derive_beats.py; this covers the per-beat
+fields the agent reads.
 """
 
 from __future__ import annotations
 
-from elvideo.index.beats import build_beats, is_speech_complete, snap_boundaries
+from elvideo.index.beats import build_beats, is_speech_complete, sentence_spans
 
-# "Hello world. This is fine. More text."
+# "Hello world."  0.0-1.0  |  "This is fine."  1.5-2.8  |  "More text."  3.5-4.5
 WORDS = [
     {"t": 0.0, "d": 0.4, "w": "Hello"},
-    {"t": 0.5, "d": 0.5, "w": "world."},     # sentence ends at 1.0
+    {"t": 0.5, "d": 0.5, "w": "world."},
     {"t": 1.5, "d": 0.3, "w": "This"},
     {"t": 1.9, "d": 0.2, "w": "is"},
-    {"t": 2.2, "d": 0.6, "w": "fine."},      # sentence ends at 2.8
+    {"t": 2.2, "d": 0.6, "w": "fine."},
     {"t": 3.5, "d": 0.4, "w": "More"},
-    {"t": 4.0, "d": 0.5, "w": "text."},      # sentence ends at 4.5
+    {"t": 4.0, "d": 0.5, "w": "text."},
 ]
 
 
-def test_boundary_snaps_forward_to_the_nearest_sentence_end():
-    """A cut at 2.0s sits mid-sentence; 2.8s is the nearest sentence end."""
-    snapped = snap_boundaries([(0.0, 2.0), (2.0, 4.5)], WORDS, tolerance_s=1.0)
-    assert snapped == [(0.0, 2.8), (2.8, 4.5)]
+def test_sentence_spans_start_at_the_first_word_and_end_at_the_full_stop():
+    got = [(round(a, 4), round(b, 4)) for a, b in sentence_spans(WORDS)]
+    assert got == [(0.0, 1.0), (1.5, 2.8), (3.5, 4.5)]
 
 
-def test_boundary_snaps_backward_when_that_is_nearer():
-    snapped = snap_boundaries([(0.0, 1.2), (1.2, 4.5)], WORDS, tolerance_s=1.0)
-    assert snapped == [(0.0, 1.0), (1.0, 4.5)]
-
-
-def test_boundary_already_on_a_sentence_end_is_unchanged():
-    snapped = snap_boundaries([(0.0, 2.8), (2.8, 4.5)], WORDS, tolerance_s=1.0)
-    assert snapped == [(0.0, 2.8), (2.8, 4.5)]
-
-
-def test_boundary_with_no_sentence_end_in_tolerance_is_left_alone():
-    """Silent b-roll keeps its scene cut rather than being dragged across."""
-    snapped = snap_boundaries([(0.0, 2.0), (2.0, 4.5)], WORDS, tolerance_s=0.1)
-    assert snapped == [(0.0, 2.0), (2.0, 4.5)]
-
-
-def test_outer_boundaries_are_never_moved():
-    snapped = snap_boundaries([(0.0, 2.0), (2.0, 4.5)], WORDS, tolerance_s=5.0)
-    assert snapped[0][0] == 0.0
-    assert snapped[-1][1] == 4.5
-
-
-def test_spans_collapsing_to_zero_length_are_dropped():
-    snapped = snap_boundaries([(0.0, 2.6), (2.6, 2.9), (2.9, 4.5)], WORDS, tolerance_s=0.5)
-    assert all(end > start for start, end in snapped)
-
-
-def test_no_words_leaves_every_boundary_untouched():
-    spans = [(0.0, 2.0), (2.0, 4.5)]
-    assert snap_boundaries(spans, [], tolerance_s=2.0) == spans
+def test_trailing_words_without_a_terminator_still_form_a_span():
+    words = WORDS[:-1] + [{"t": 4.0, "d": 0.5, "w": "text"}]
+    assert sentence_spans(words)[-1] == (3.5, 4.5)
 
 
 def test_speech_complete_is_true_for_a_whole_sentence():
     assert is_speech_complete((1.0, 2.8), WORDS) is True
 
 
-def test_speech_complete_is_false_when_the_span_ends_mid_sentence():
+def test_speech_complete_is_false_when_the_last_word_is_clipped():
+    """"fine." starts inside the span but ends past it, so it is cut off."""
     assert is_speech_complete((1.0, 2.4), WORDS) is False
 
 
@@ -90,3 +61,14 @@ def test_build_beats_defaults_semantics_when_no_understander_ran():
     assert beats[0]["summary"] == ""
     assert beats[0]["topics"] == []
     assert beats[0]["interest"] == 0.0
+    assert beats[0]["crop_center"] is None
+
+
+def test_build_beats_merges_understanding_by_index():
+    beats = build_beats(
+        [(0.0, 2.8), (2.8, 4.5)], WORDS,
+        understanding={1: {"summary": "the second one", "interest": 0.7}},
+    )
+    assert beats[0]["summary"] == ""
+    assert beats[1]["summary"] == "the second one"
+    assert beats[1]["interest"] == 0.7

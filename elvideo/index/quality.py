@@ -1,6 +1,14 @@
-"""Cheap per-shot quality score via OpenCV. No ML model."""
+"""Cheap per-beat quality score via OpenCV, plus keyframe extraction.
+
+No ML model: variance of Laplacian for sharpness and distance from mid-grey for
+exposure. It discriminated correctly on real footage (0.371 on a blurry
+whip-pan, 0.990 on a static hero shot), which is why it stayed local when the
+VLM captioner was removed.
+"""
 
 from __future__ import annotations
+
+import subprocess
 
 
 def score_frame(image_path: str) -> float:
@@ -31,29 +39,11 @@ def score_frame(image_path: str) -> float:
     return round(0.7 * sharpness + 0.3 * exposure, 4)
 
 
-def keyword_tags(caption: str, transcript: str) -> list[str]:
-    """Derive a few coarse tags from caption + transcript keywords."""
-    text = (caption + " " + transcript).lower()
-    tokens = set(text.split())
-    tags: set[str] = set()
-
-    person_words = {"person", "people", "man", "woman", "face", "speaker", "host"}
-    if tokens & person_words or "talking" in text:
-        tags.add("talking-head")
-
-    outdoor_words = {"outdoor", "outside", "sky", "street", "park", "nature"}
-    indoor_words = {"indoor", "inside", "room", "office", "kitchen", "studio"}
-    if tokens & outdoor_words:
-        tags.add("outdoor")
-    if tokens & indoor_words:
-        tags.add("indoor")
-
-    product_words = {"product", "item", "phone", "device", "bottle", "box", "camera"}
-    if tokens & product_words:
-        tags.add("product")
-
-    text_words = {"text", "screen", "writing", "sign", "logo", "caption"}
-    if tokens & text_words:
-        tags.add("text-on-screen")
-
-    return sorted(tags)
+def extract_keyframe(video_path: str, t: float, out_path: str) -> str:
+    """Extract a single representative frame at time ``t`` to ``out_path``."""
+    subprocess.run(
+        ["ffmpeg", "-y", "-ss", str(t), "-i", video_path,
+         "-frames:v", "1", "-q:v", "2", out_path],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    return out_path

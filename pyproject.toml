@@ -10,21 +10,19 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [
-  "scenedetect[opencv]>=0.6.4",   # shot boundary detection
+  "scenedetect[opencv]>=0.6.4",   # scene cuts (beat fallback where nobody speaks)
   "faster-whisper>=1.0.0",         # local transcription with word timestamps
   "opencv-python>=4.9.0",          # quality metrics (Laplacian sharpness, exposure)
   "numpy>=1.26",
   "pydantic>=2.6",                 # edit-plan schema / validation
   "jsonschema>=4.21",              # validate against schemas/*.json
+  "pyyaml>=6.0",                   # brand.yaml for the brand-safe validator
 ]
 
 [project.optional-dependencies]
-# Local keyframe captioner (default). Heavy; install only if using moondream.
-caption = [
-  "transformers>=4.40,<5.0",
-  "torch>=2.2",
-  "pillow>=10.0",
-  "einops",
+# Video understanding via Gemini. Nothing heavy runs locally.
+gemini = [
+  "google-genai>=1.0.0",
 ]
 dev = [
   "pytest>=8.0",

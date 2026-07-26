@@ -1,6 +1,6 @@
 """Assemble the beat index.
 
-Orchestrates: scene cuts -> transcript -> boundary snapping -> understanding ->
+Orchestrates: scene cuts -> transcript -> beat derivation -> understanding ->
 quality. Output conforms to schemas/beat_index.schema.json.
 
 The expensive parts are pluggable and optional: with ``--understander none``
@@ -58,14 +58,12 @@ def _keyframe_quality(video_path: str, spans: list[Span]) -> dict[int, float]:
     Cheap, model-free, and it discriminated correctly on real footage (0.371 on
     a blurry whip-pan, 0.990 on a static hero shot), so it stays local.
     """
-    from elvideo.index.caption import extract_keyframe
-
     scores: dict[int, float] = {}
     with tempfile.TemporaryDirectory() as td:
         for i, (t_start, t_end) in enumerate(spans):
             frame_path = str(Path(td) / f"beat_{i:03d}.png")
             try:
-                extract_keyframe(video_path, (t_start + t_end) / 2.0, frame_path)
+                quality_mod.extract_keyframe(video_path, (t_start + t_end) / 2.0, frame_path)
             except subprocess.CalledProcessError:
                 continue
             scores[i] = quality_mod.score_frame(frame_path)
