@@ -17,6 +17,10 @@ from typing import Any
 from elvideo.edit.schema import EditPlan
 
 
+class PlanError(ValueError):
+    """A plan the renderer cannot execute. Reported to agents as one line."""
+
+
 @dataclass
 class Segment:
     t_start: float
@@ -35,6 +39,30 @@ class Timeline:
     @property
     def duration(self) -> float:
         return sum(seg.t_end - seg.t_start for seg in self.segments)
+
+
+def source_to_output_ranges(
+    segments: list[Segment], s0: float, s1: float
+) -> list[tuple[float, float]]:
+    """Map a SOURCE time span onto the output timeline.
+
+    Returns one range per surviving piece, in output order. A span that was
+    entirely cut maps to no ranges; a span straddling a cut maps to two. This
+    is what lets the agent pin a caption to the words it quotes and never do
+    timeline arithmetic itself.
+    """
+    out: list[tuple[float, float]] = []
+    cursor = 0.0
+    for seg in segments:
+        clipped = _clip_range(seg.t_start, seg.t_end, s0, s1)
+        if clipped:
+            a, b = clipped
+            out.append((
+                round(cursor + (a - seg.t_start), 6),
+                round(cursor + (b - seg.t_start), 6),
+            ))
+        cursor += seg.t_end - seg.t_start
+    return out
 
 
 def _clip_range(start: float, end: float, lo: float, hi: float) -> tuple[float, float] | None:
@@ -70,14 +98,33 @@ def _subtract_ranges(segments: list[Segment], ranges: list[tuple[float, float]])
     return current
 
 
-def _intersect_range(segments: list[Segment], k0: float, k1: float) -> list[Segment]:
-    """Keep only parts of segments that fall inside [k0,k1)."""
+def _intersect_ranges(segments: list[Segment], ranges: list[tuple[float, float]]) -> list[Segment]:
+    """Keep only the parts of segments falling inside any of ``ranges``.
+
+    ``ranges`` is a whitelist: a segment survives where it overlaps ANY range.
+    Multiple ``keep`` ops therefore union rather than progressively narrowing.
+    """
     out: list[Segment] = []
     for seg in segments:
-        clipped = _clip_range(seg.t_start, seg.t_end, k0, k1)
-        if clipped:
-            out.append(Segment(clipped[0], clipped[1], seg.shot_id))
+        for k0, k1 in ranges:
+            clipped = _clip_range(seg.t_start, seg.t_end, k0, k1)
+            if clipped:
+                out.append(Segment(clipped[0], clipped[1], seg.shot_id))
+    out.sort(key=lambda s: s.t_start)
     return out
+
+
+def _union_ranges(ranges: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Merge overlapping/adjacent ranges into a sorted disjoint set."""
+    if not ranges:
+        return []
+    merged: list[tuple[float, float]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _silence_ranges(words: list[dict[str, Any]], duration: float, min_gap_s: float) -> list[tuple[float, float]]:
@@ -118,18 +165,31 @@ def resolve(plan: EditPlan, index: dict[str, Any]) -> Timeline:
     """
     duration = float(index["duration"])
 
-    # Initialise segments from the index shots so reorder has shot ids to work with.
+    # Initialise segments from the index beats so reorder has ids to work with.
+    # ``shots`` is the pre-beat key, still accepted so old indexes keep working.
+    units = index.get("beats") or index.get("shots") or []
     segments: list[Segment] = []
-    for shot in index["shots"]:
-        s0, s1 = shot["t_start"], shot["t_end"]
-        segments.append(Segment(float(s0), float(s1), shot["id"]))
+    for unit in units:
+        segments.append(Segment(float(unit["t_start"]), float(unit["t_end"]), unit["id"]))
 
     timeline = Timeline()
+    # Caption/overlay ops are pinned in SOURCE time and relocated once all
+    # structural ops have run, since every cut shifts the output timeline.
+    pending_captions: list[dict] = []
+    pending_overlays: list[dict] = []
+
+    # All `keep` ops form a single whitelist, applied once where the first one
+    # appears. Applying them one at a time would intersect, so a second
+    # disjoint keep would delete everything the first kept.
+    keep_ranges = _union_ranges([tuple(op.t) for op in plan.ops if op.op == "keep"])
+    keep_applied = False
 
     for op in plan.ops:
         op_type = op.op
         if op_type == "keep":
-            segments = _intersect_range(segments, op.t[0], op.t[1])
+            if not keep_applied:
+                segments = _intersect_ranges(segments, keep_ranges)
+                keep_applied = True
         elif op_type == "cut":
             segments = _subtract_ranges(segments, [(op.t[0], op.t[1])])
         elif op_type == "reorder":
@@ -152,25 +212,61 @@ def resolve(plan: EditPlan, index: dict[str, Any]) -> Timeline:
             ranges = _filler_ranges(index["words"], op.words)
             segments = _subtract_ranges(segments, ranges)
         elif op_type == "caption":
-            timeline.captions.append({
-                "t0": op.t[0],
-                "t1": op.t[1],
+            pending_captions.append({
+                "source": (op.t[0], op.t[1]),
                 "text": op.text,
                 "style": op.style,
             })
         elif op_type == "overlay_text":
-            timeline.overlays.append({
-                "t0": op.t[0],
-                "t1": op.t[1],
+            pending_overlays.append({
+                "source": (op.t[0], op.t[1]),
                 "text": op.text,
                 "position": op.position,
                 "style": op.style,
             })
         else:
-            raise ValueError(f"unsupported op in resolve: {op_type}")
+            raise PlanError(f"unsupported op in resolve: {op_type}")
+
+    if not segments:
+        raise PlanError(_empty_timeline_reason(plan))
 
     timeline.segments = segments
+
+    for pending in pending_captions:
+        s0, s1 = pending["source"]
+        for t0, t1 in source_to_output_ranges(segments, s0, s1):
+            timeline.captions.append({
+                "t0": t0, "t1": t1,
+                "text": pending["text"],
+                "style": pending["style"],
+                "source": pending["source"],
+            })
+
+    for pending in pending_overlays:
+        s0, s1 = pending["source"]
+        for t0, t1 in source_to_output_ranges(segments, s0, s1):
+            timeline.overlays.append({
+                "t0": t0, "t1": t1,
+                "text": pending["text"],
+                "position": pending["position"],
+                "style": pending["style"],
+                "source": pending["source"],
+            })
+
     return timeline
+
+
+def _empty_timeline_reason(plan: EditPlan) -> str:
+    """Explain an empty timeline in terms the agent can act on."""
+    keeps = [tuple(op.t) for op in plan.ops if op.op == "keep"]
+    cuts = [tuple(op.t) for op in plan.ops if op.op == "cut"]
+    if keeps:
+        ranges = ", ".join(f"[{a}, {b}]" for a, b in keeps)
+        return f"resolved timeline is empty — keep ops {ranges} match no beat"
+    if cuts:
+        ranges = ", ".join(f"[{a}, {b}]" for a, b in cuts)
+        return f"resolved timeline is empty — cut ops {ranges} removed every beat"
+    return "resolved timeline is empty — the index contains no beats"
 
 
 # ── ffmpeg helpers ───────────────────────────────────────────────────────────
@@ -190,13 +286,42 @@ def _ffprobe_duration(path: str) -> float:
     return float(out)
 
 
+def _wrap_text(text: str, max_chars: int = 40) -> str:
+    """Greedy word-wrap. Returns a string with ``\\n`` between lines.
+
+    Run before ``_ass_escape``, which turns the newlines into ASS hard breaks.
+    Words longer than ``max_chars`` are left intact on their own line rather
+    than being split mid-word.
+    """
+    out: list[str] = []
+    for source_line in text.split("\n"):
+        words = source_line.split()
+        if not words:
+            out.append(source_line)
+            continue
+        current = words[0]
+        for word in words[1:]:
+            if len(current) + 1 + len(word) <= max_chars:
+                current = f"{current} {word}"
+            else:
+                out.append(current)
+                current = word
+        out.append(current)
+    return "\n".join(out)
+
+
 def _ass_escape(text: str) -> str:
-    # ASS line escapes: comma, brace, backslash, newline.
+    """Escape text for the ``Text`` field of an ASS ``Dialogue:`` line.
+
+    ``Text`` is the final field, so commas inside it are legal and must NOT be
+    escaped — libass renders a ``\\,`` as a literal backslash followed by a
+    comma. Braces open override blocks, so they are neutralised; newlines
+    become hard breaks.
+    """
     return (
         text.replace("\\", "\\\\")
         .replace("{", "\\{")
         .replace("}", "\\}")
-        .replace(",", "\\,")
         .replace("\n", "\\N")
     )
 
@@ -227,7 +352,7 @@ def _generate_ass(captions: list[dict], duration: float, width: int = 640, heigh
 
     for cap in captions:
         style = "Kinetic" if cap["style"] == "kinetic" else "Plain"
-        text = _ass_escape(cap["text"])
+        text = _ass_escape(_wrap_text(cap["text"]))
         lines.append(
             f"Dialogue: 0,{fmt_time(cap['t0'])},{fmt_time(cap['t1'])},{style},,0,0,0,,{text}"
         )

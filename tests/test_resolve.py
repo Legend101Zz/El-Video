@@ -83,7 +83,8 @@ def test_remove_filler_drops_um():
     assert all(not (seg.t_start <= 5.0 < seg.t_end) for seg in tl.segments)
 
 
-def test_caption_and_overlay_recorded_output_relative():
+def test_caption_and_overlay_pass_through_when_nothing_is_cut():
+    """With no cuts before them, source time and output time coincide."""
     plan = EditPlan.model_validate({
         "ops": [
             {"op": "keep", "t": [0.0, 5.0]},
@@ -92,8 +93,8 @@ def test_caption_and_overlay_recorded_output_relative():
         ]
     })
     tl = resolve(plan, FAKE_INDEX)
-    assert tl.captions == [{"t0": 0.5, "t1": 2.0, "text": "hello", "style": "plain"}]
-    assert tl.overlays == [{"t0": 2.0, "t1": 4.0, "text": "CTA", "position": "top", "style": "plain"}]
+    assert [(c["t0"], c["t1"], c["text"]) for c in tl.captions] == [(0.5, 2.0, "hello")]
+    assert [(o["t0"], o["t1"], o["text"]) for o in tl.overlays] == [(2.0, 4.0, "CTA")]
     assert tl.duration == 5.0
 
 
@@ -106,3 +107,49 @@ def test_timeline_duration_with_cuts():
     })
     tl = resolve(plan, FAKE_INDEX)
     assert tl.duration == 8.0
+
+
+def test_multiple_keeps_union_not_intersect():
+    """Two disjoint keeps whitelist BOTH ranges.
+
+    Regression: keep was implemented as intersection against the surviving
+    segments, so the second keep deleted everything the first one kept and the
+    timeline came back empty. AGENT.md recommends exactly this workflow.
+    """
+    plan = EditPlan.model_validate({
+        "ops": [
+            {"op": "keep", "t": [1.0, 3.0]},
+            {"op": "keep", "t": [15.0, 18.0]},
+        ]
+    })
+    tl = resolve(plan, FAKE_INDEX)
+    assert _ids(tl.segments) == [(1.0, 3.0, "shot_000"), (15.0, 18.0, "shot_002")]
+    assert tl.duration == 5.0
+
+
+def test_overlapping_keeps_merge_into_one_range():
+    plan = EditPlan.model_validate({
+        "ops": [
+            {"op": "keep", "t": [1.0, 6.0]},
+            {"op": "keep", "t": [4.0, 9.0]},
+        ]
+    })
+    tl = resolve(plan, FAKE_INDEX)
+    assert _ids(tl.segments) == [(1.0, 8.0, "shot_000"), (8.0, 9.0, "shot_001")]
+
+
+def test_cut_after_keep_applies_to_kept_material():
+    plan = EditPlan.model_validate({
+        "ops": [
+            {"op": "keep", "t": [0.0, 10.0]},
+            {"op": "keep", "t": [14.0, 18.0]},
+            {"op": "cut", "t": [2.0, 4.0]},
+        ]
+    })
+    tl = resolve(plan, FAKE_INDEX)
+    assert _ids(tl.segments) == [
+        (0.0, 2.0, "shot_000"),
+        (4.0, 8.0, "shot_000"),
+        (8.0, 10.0, "shot_001"),
+        (14.0, 18.0, "shot_002"),
+    ]
