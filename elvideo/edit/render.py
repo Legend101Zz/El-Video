@@ -7,7 +7,9 @@ concat where possible; re-encode only when a filter is required.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -26,6 +28,7 @@ class Segment:
     t_start: float
     t_end: float
     shot_id: str | None = None
+    crop_center: list[float] | None = None   # from the beat, for reframe mode="subject"
 
 
 @dataclass
@@ -33,8 +36,10 @@ class Timeline:
     """Resolved render intent: what survives, in what order, with which overlays."""
 
     segments: list[Segment] = field(default_factory=list)
-    captions: list[dict] = field(default_factory=list)   # {t0,t1,text,style}
-    overlays: list[dict] = field(default_factory=list)    # {t0,t1,text,position,style}
+    captions: list[dict] = field(default_factory=list)   # {t0,t1,text,style,source}
+    overlays: list[dict] = field(default_factory=list)    # {t0,t1,text,position,style,source}
+    reframe: dict | None = None                           # {aspect,mode}
+    music: dict | None = None                             # {track,gain_db,duck}
 
     @property
     def duration(self) -> float:
@@ -78,9 +83,9 @@ def _subtract_segment(seg: Segment, cut_start: float, cut_end: float) -> list[Se
     """Subtract [cut_start,cut_end) from one segment, returning remaining pieces."""
     pieces: list[Segment] = []
     if seg.t_start < cut_start:
-        pieces.append(Segment(seg.t_start, min(seg.t_end, cut_start), seg.shot_id))
+        pieces.append(Segment(seg.t_start, min(seg.t_end, cut_start), seg.shot_id, seg.crop_center))
     if seg.t_end > cut_end:
-        pieces.append(Segment(max(seg.t_start, cut_end), seg.t_end, seg.shot_id))
+        pieces.append(Segment(max(seg.t_start, cut_end), seg.t_end, seg.shot_id, seg.crop_center))
     return pieces
 
 
@@ -109,7 +114,7 @@ def _intersect_ranges(segments: list[Segment], ranges: list[tuple[float, float]]
         for k0, k1 in ranges:
             clipped = _clip_range(seg.t_start, seg.t_end, k0, k1)
             if clipped:
-                out.append(Segment(clipped[0], clipped[1], seg.shot_id))
+                out.append(Segment(clipped[0], clipped[1], seg.shot_id, seg.crop_center))
     out.sort(key=lambda s: s.t_start)
     return out
 
@@ -170,7 +175,10 @@ def resolve(plan: EditPlan, index: dict[str, Any]) -> Timeline:
     units = index.get("beats") or index.get("shots") or []
     segments: list[Segment] = []
     for unit in units:
-        segments.append(Segment(float(unit["t_start"]), float(unit["t_end"]), unit["id"]))
+        segments.append(Segment(
+            float(unit["t_start"]), float(unit["t_end"]), unit["id"],
+            unit.get("crop_center"),
+        ))
 
     timeline = Timeline()
     # Caption/overlay ops are pinned in SOURCE time and relocated once all
@@ -224,6 +232,15 @@ def resolve(plan: EditPlan, index: dict[str, Any]) -> Timeline:
                 "position": op.position,
                 "style": op.style,
             })
+        elif op_type == "reframe":
+            # Last one wins, so a revision can override an earlier choice.
+            timeline.reframe = {"aspect": op.aspect, "mode": op.mode}
+        elif op_type == "music":
+            timeline.music = {
+                "track": op.track,
+                "gain_db": op.gain_db,
+                "duck": op.duck,
+            }
         else:
             raise PlanError(f"unsupported op in resolve: {op_type}")
 
@@ -359,6 +376,54 @@ def _generate_ass(captions: list[dict], duration: float, width: int = 640, heigh
     return "\n".join(lines) + "\n"
 
 
+ASPECT_RATIOS: dict[str, float] = {
+    "9:16": 9 / 16,
+    "1:1": 1.0,
+    "4:5": 4 / 5,
+    "16:9": 16 / 9,
+}
+
+
+def _even(value: float) -> int:
+    """Round down to an even integer — h264 requires even dimensions."""
+    return max(2, int(value) // 2 * 2)
+
+
+def reframe_crop(
+    width: int,
+    height: int,
+    aspect: str,
+    center: tuple[float, float] | list[float] | None,
+) -> tuple[int, int, int, int]:
+    """Crop window (w, h, x, y) that reframes ``width``x``height`` to ``aspect``.
+
+    The window is the largest that fits inside the source, positioned so its
+    centre is as close to ``center`` as possible while staying fully inside the
+    frame. ``center`` is normalised [x, y]; None means dead centre.
+
+    Clamping matters: the crop centre comes from a model, and an out-of-frame
+    window would make ffmpeg fail or emit a black band.
+    """
+    target = ASPECT_RATIOS[aspect]
+    cx, cy = (0.5, 0.5) if center is None else (float(center[0]), float(center[1]))
+
+    if width / height > target:
+        crop_h = _even(height)
+        crop_w = _even(height * target)
+    else:
+        crop_w = _even(width)
+        crop_h = _even(width / target)
+
+    crop_w = min(crop_w, _even(width))
+    crop_h = min(crop_h, _even(height))
+
+    x = int(round(cx * width - crop_w / 2))
+    y = int(round(cy * height - crop_h / 2))
+    x = max(0, min(x, width - crop_w))
+    y = max(0, min(y, height - crop_h))
+    return crop_w, crop_h, x, y
+
+
 def _ffprobe_resolution(path: str) -> tuple[int, int]:
     out = subprocess.check_output([
         "ffprobe", "-v", "error",
@@ -379,92 +444,206 @@ def _drawtext_y(position: str, height: int) -> int:
     return height - 80  # bottom
 
 
-def _build_filter_chain(
-    input_path: str,
+OUTPUT_SIZES: dict[str, tuple[int, int]] = {
+    "9:16": (1080, 1920),
+    "1:1": (1080, 1080),
+    "4:5": (1080, 1350),
+    "16:9": (1920, 1080),
+}
+
+
+def build_filter_graph(
     timeline: Timeline,
+    width: int,
+    height: int,
     workdir: Path,
-) -> list[str]:
-    """Build ffmpeg arguments (excluding the leading ``ffmpeg``) for rendering."""
+    music_input: int = 1,
+    loudnorm_measured: dict[str, str] | None = None,
+) -> tuple[str, str, str]:
+    """Build the filtergraph. Returns (graph, video_label, audio_label).
+
+    Video: per-segment trim (plus per-beat crop/scale when reframing) then
+    concat, then burned captions and overlays. Cropping happens per segment so
+    ``mode="subject"`` can follow each beat's own crop_center.
+
+    Audio: per-segment trim then concat, optional music bed sidechain-ducked
+    under the dialogue, then loudness normalisation.
+    """
     segments = timeline.segments
     if not segments:
-        raise ValueError("resolved timeline is empty")
+        raise PlanError("resolved timeline is empty")
 
-    width, height = _ffprobe_resolution(input_path)
-    filter_parts: list[str] = []
+    parts: list[str] = []
+    out_w, out_h = width, height
+    reframe = timeline.reframe
 
-    # Video trim/concat
+    # ── video: trim (+ crop/scale) per segment, then concat ──────────────────
+    if reframe:
+        out_w, out_h = OUTPUT_SIZES[reframe["aspect"]]
+
     for i, seg in enumerate(segments):
-        filter_parts.append(
-            f"[0:v]trim=start={seg.t_start}:end={seg.t_end},setpts=PTS-STARTPTS[v{i}];"
-        )
+        chain = f"trim=start={seg.t_start}:end={seg.t_end},setpts=PTS-STARTPTS"
+        if reframe:
+            center = seg.crop_center if reframe["mode"] == "subject" else None
+            crop_w, crop_h, x, y = reframe_crop(width, height, reframe["aspect"], center)
+            chain += f",crop={crop_w}:{crop_h}:{x}:{y},scale={out_w}:{out_h},setsar=1"
+        parts.append(f"[0:v]{chain}[v{i}];")
+
     v_inputs = "".join(f"[v{i}]" for i in range(len(segments)))
-    filter_parts.append(f"{v_inputs}concat=n={len(segments)}:v=1:a=0[vc];")
+    parts.append(f"{v_inputs}concat=n={len(segments)}:v=1:a=0[vc];")
 
-    # Audio trim/concat
+    # ── audio: trim, concat, music bed, loudness ─────────────────────────────
     for i, seg in enumerate(segments):
-        filter_parts.append(
+        parts.append(
             f"[0:a]atrim=start={seg.t_start}:end={seg.t_end},asetpts=PTS-STARTPTS[a{i}];"
         )
     a_inputs = "".join(f"[a{i}]" for i in range(len(segments)))
-    filter_parts.append(f"{a_inputs}concat=n={len(segments)}:v=0:a=1[ac];")
-    # Normalize loudness to roughly -14 LUFS so the technical gate passes.
-    filter_parts.append("[ac]loudnorm=I=-14:TP=-1.5:LRA=11[an];")
+    parts.append(f"{a_inputs}concat=n={len(segments)}:v=0:a=1[adlg];")
 
-    # Captions via libass
+    audio_label = "adlg"
+    if timeline.music:
+        gain = timeline.music["gain_db"]
+        parts.append(f"[{music_input}:a]volume={gain}dB,aloop=loop=-1:size=2e9[mraw];")
+        if timeline.music["duck"]:
+            # The dialogue is both a mix input and the sidechain key, so it has
+            # to be split before it is consumed.
+            parts.append("[adlg]asplit=2[adlgmix][adlgkey];")
+            parts.append(
+                "[mraw][adlgkey]sidechaincompress="
+                "threshold=0.03:ratio=8:attack=20:release=300[mduck];"
+            )
+            parts.append(
+                "[adlgmix][mduck]amix=inputs=2:duration=first:"
+                "dropout_transition=0:normalize=0[amixed];"
+            )
+        else:
+            parts.append(
+                "[adlg][mraw]amix=inputs=2:duration=first:"
+                "dropout_transition=0:normalize=0[amixed];"
+            )
+        audio_label = "amixed"
+
+    if loudnorm_measured:
+        measured = ":".join(f"{k}={v}" for k, v in loudnorm_measured.items())
+        parts.append(f"[{audio_label}]loudnorm=I=-14:TP=-1.5:LRA=11:{measured}[aout];")
+    else:
+        parts.append(f"[{audio_label}]loudnorm=I=-14:TP=-1.5:LRA=11[aout];")
+    audio_label = "aout"
+
+    # ── captions (libass) then overlays (drawtext) ───────────────────────────
+    video_label = "vc"
     if timeline.captions:
         ass_path = workdir / "captions.ass"
         duration = sum(seg.t_end - seg.t_start for seg in segments)
-        ass_path.write_text(_generate_ass(timeline.captions, duration, width, height))
-        # Escape commas in ASS path for filter syntax.
-        escaped_ass = str(ass_path).replace(",", "\\,")
-        filter_parts.append(f"[vc]subtitles={escaped_ass}[vsub];")
-        v_label = "vsub"
-    else:
-        v_label = "vc"
+        ass_path.write_text(
+            _generate_ass(timeline.captions, duration, out_w, out_h), encoding="utf-8"
+        )
+        escaped = str(ass_path).replace("\\", "/").replace(":", r"\:").replace(",", r"\,")
+        parts.append(f"[vc]subtitles='{escaped}'[vsub];")
+        video_label = "vsub"
 
-    # Overlays via drawtext, using textfile to avoid filter-syntax escaping.
-    current_label = v_label
     for i, ov in enumerate(timeline.overlays):
         txt_path = workdir / f"overlay_{i:03d}.txt"
         txt_path.write_text(ov["text"], encoding="utf-8")
-        y = _drawtext_y(ov["position"], height)
+        y = _drawtext_y(ov["position"], out_h)
         next_label = f"vov_{i}"
-        expr = (
-            f"[{current_label}]drawtext=textfile='{txt_path}':"
-            f"fontcolor=white:fontsize=36:box=1:boxcolor=black@0.5:"
+        parts.append(
+            f"[{video_label}]drawtext=textfile='{txt_path}':"
+            f"fontcolor=white:fontsize={max(24, out_h // 24)}:"
+            f"box=1:boxcolor=black@0.5:boxborderw=8:"
             f"x=(w-text_w)/2:y={y}:"
-            f"enable='between(t\\,{ov['t0']}\\,{ov['t1']})'[{next_label}]"
+            f"enable='between(t\\,{ov['t0']}\\,{ov['t1']})'[{next_label}];"
         )
-        filter_parts.append(expr)
-        current_label = next_label
+        video_label = next_label
 
-    filter_graph = "".join(filter_parts)
+    return "".join(parts), video_label, audio_label
 
-    return [
-        "ffmpeg", "-y",
-        "-i", input_path,
-        "-filter_complex", filter_graph,
-        "-map", f"[{current_label}]",
-        "-map", "[an]",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+
+def _ffmpeg_args(
+    input_path: str,
+    timeline: Timeline,
+    graph: str,
+    video_label: str,
+    audio_label: str,
+) -> list[str]:
+    args = ["ffmpeg", "-y", "-i", input_path]
+    if timeline.music:
+        args += ["-i", timeline.music["track"]]
+    args += [
+        "-filter_complex", graph,
+        "-map", f"[{video_label}]",
+        "-map", f"[{audio_label}]",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k",
         "-movflags", "+faststart",
         "-shortest",
     ]
+    return args
 
 
-def render(video_path: str, plan: EditPlan, index: dict[str, Any], out_path: str) -> str:
+def _measure_loudnorm(
+    input_path: str, timeline: Timeline, workdir: Path
+) -> dict[str, str] | None:
+    """Pass 1 of two-pass loudness normalisation.
+
+    Single-pass loudnorm only approximates the target. Measuring first and
+    feeding the values back means the output actually lands near -14 LUFS,
+    which in turn lets the technical validator assert the target independently
+    instead of rubber-stamping a number the renderer forced.
+    """
+    graph, _, _ = build_filter_graph(timeline, 1920, 1080, workdir)
+    graph = graph.replace(
+        "loudnorm=I=-14:TP=-1.5:LRA=11[aout];",
+        "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json[aout];",
+    )
+    args = ["ffmpeg", "-y", "-i", input_path]
+    if timeline.music:
+        args += ["-i", timeline.music["track"]]
+    args += ["-filter_complex", graph, "-map", "[aout]", "-f", "null", "-"]
+
+    result = subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if result.returncode != 0:
+        return None
+    match = re.search(r"\{\s*\"input_i\".*?\}", result.stderr, re.DOTALL)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    return {
+        "measured_I": data["input_i"],
+        "measured_TP": data["input_tp"],
+        "measured_LRA": data["input_lra"],
+        "measured_thresh": data["input_thresh"],
+        "offset": data.get("target_offset", "0.0"),
+    }
+
+
+def render(
+    video_path: str,
+    plan: EditPlan,
+    index: dict[str, Any],
+    out_path: str,
+    two_pass_audio: bool = True,
+) -> str:
     """Render ``out_path`` from ``video_path`` per ``plan``.
 
-    Resolves the plan to a Timeline, then builds a single ffmpeg filtergraph that
-    trims/concatenates source segments and burns captions/overlays.
+    Resolves the plan to a Timeline, measures loudness, then builds a single
+    ffmpeg filtergraph that trims/concatenates source segments, reframes,
+    lays the music bed, and burns captions and overlays.
     """
     timeline = resolve(plan, index)
     out_path = os.path.abspath(out_path)
+    width, height = _ffprobe_resolution(video_path)
 
     with tempfile.TemporaryDirectory(prefix="elvideo_render_") as td:
         workdir = Path(td)
-        args = _build_filter_chain(video_path, timeline, workdir)
+        measured = _measure_loudnorm(video_path, timeline, workdir) if two_pass_audio else None
+        graph, video_label, audio_label = build_filter_graph(
+            timeline, width, height, workdir, loudnorm_measured=measured
+        )
+        args = _ffmpeg_args(video_path, timeline, graph, video_label, audio_label)
         args.append(out_path)
         _run_ffmpeg(args)
 

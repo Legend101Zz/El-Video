@@ -20,7 +20,7 @@ def cmd_index(args: argparse.Namespace) -> int:
         transcriber=args.transcriber,
         whisper_model=args.whisper_model,
         understander=args.understander,
-        snap_tolerance_s=args.snap_tolerance,
+        min_silent_beat_s=args.min_silent_beat,
         score_quality=not args.no_quality,
     )
     write_index(idx, args.output)
@@ -117,8 +117,8 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--understander", default="gemini",
                     choices=["gemini", "none"],
                     help="'none' runs fully offline with no credentials")
-    pi.add_argument("--snap-tolerance", type=float, default=1.5,
-                    help="max seconds a beat boundary may move to reach a sentence end")
+    pi.add_argument("--min-silent-beat", type=float, default=1.0,
+                    help="a silent gap shorter than this is absorbed, not made its own beat")
     pi.add_argument("--no-quality", action="store_true",
                     help="skip the local per-beat keyframe quality score")
     pi.set_defaults(func=cmd_index)

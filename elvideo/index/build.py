@@ -21,7 +21,7 @@ import jsonschema
 from elvideo.index import quality as quality_mod
 from elvideo.index import scenes
 from elvideo.index.asr import get_transcriber, words_to_dicts
-from elvideo.index.beats import build_beats, snap_boundaries
+from elvideo.index.beats import build_beats, derive_beats
 from elvideo.index.vision import get_understander
 
 Span = tuple[float, float]
@@ -104,7 +104,7 @@ def build_index(
     transcriber: str = "faster-whisper",
     whisper_model: str = "small",
     understander: str = "gemini",
-    snap_tolerance_s: float = 1.5,
+    min_silent_beat_s: float = 1.0,
     score_quality: bool = True,
 ) -> dict[str, Any]:
     """Detect beats, transcribe, understand, score, and validate."""
@@ -115,7 +115,7 @@ def build_index(
     asr_kwargs = {"model": whisper_model} if transcriber in ("faster-whisper", "whisper") else {}
     words = words_to_dicts(get_transcriber(transcriber, **asr_kwargs).transcribe(video_path))
 
-    spans = snap_boundaries(raw_spans, words, tolerance_s=snap_tolerance_s)
+    spans = derive_beats(raw_spans, words, duration, min_silent_beat_s=min_silent_beat_s)
 
     understander_obj = get_understander(understander)
     understanding = understander_obj.understand(video_path, spans)

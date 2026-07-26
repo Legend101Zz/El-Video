@@ -61,6 +61,80 @@ def snap_boundaries(
     return out
 
 
+def sentence_spans(words: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """One span per sentence: first word's start to the terminating word's end.
+
+    Trailing words with no terminator (the speaker trailed off, or ASR dropped
+    the punctuation) still form a final span rather than being discarded.
+    """
+    spans: list[tuple[float, float]] = []
+    start: float | None = None
+    last_end = 0.0
+    for word in words:
+        t = float(word["t"])
+        end = t + float(word.get("d", 0.0))
+        if start is None:
+            start = t
+        last_end = max(last_end, end)
+        if str(word.get("w", "")).rstrip().endswith(SENTENCE_ENDINGS):
+            spans.append((start, end))
+            start = None
+    if start is not None:
+        spans.append((start, last_end))
+    return spans
+
+
+def derive_beats(
+    scene_cuts: list[tuple[float, float]],
+    words: list[dict[str, Any]],
+    duration: float,
+    min_silent_beat_s: float = 1.0,
+) -> list[tuple[float, float]]:
+    """Build beats from the transcript, using scene cuts only where nobody speaks.
+
+    Measured on real footage there are roughly five times more scene cuts than
+    sentences, so a sentence typically spans several cuts. Deriving beats from
+    sentences and letting the gaps fall back to scene cuts gives units that are
+    whole thoughts on dialogue footage and visual shots on silent footage.
+
+    Gaps shorter than ``min_silent_beat_s`` are absorbed into the preceding
+    beat, so a breath between sentences does not become an edit point and the
+    beat list stays contiguous.
+    """
+    spans = sentence_spans(words)
+    if not spans:
+        return list(scene_cuts)
+
+    cut_boundaries = sorted({c[0] for c in scene_cuts} | {c[1] for c in scene_cuts})
+
+    def subdivide(gap_start: float, gap_end: float) -> list[tuple[float, float]]:
+        """Split a silent gap at any scene cuts inside it."""
+        inner = [b for b in cut_boundaries if gap_start < b < gap_end]
+        points = [gap_start, *inner, gap_end]
+        return [(a, b) for a, b in zip(points, points[1:]) if b > a]
+
+    beats: list[tuple[float, float]] = []
+    cursor = 0.0
+    for start, end in spans:
+        if start - cursor >= min_silent_beat_s:
+            beats.extend(subdivide(cursor, start))
+        elif start > cursor and beats:
+            # Absorb the short gap into the previous beat.
+            beats[-1] = (beats[-1][0], start)
+        elif start > cursor:
+            # Nothing before it to absorb into; keep the lead-in.
+            beats.append((cursor, start))
+        beats.append((max(start, cursor if not beats else beats[-1][1]), end))
+        cursor = end
+
+    if duration - cursor >= min_silent_beat_s:
+        beats.extend(subdivide(cursor, duration))
+    elif duration > cursor and beats:
+        beats[-1] = (beats[-1][0], duration)
+
+    return [(round(a, 4), round(b, 4)) for a, b in beats if b > a]
+
+
 def words_in_span(words: list[dict[str, Any]], t_start: float, t_end: float) -> list[dict[str, Any]]:
     """Words whose start time falls inside [t_start, t_end)."""
     return [w for w in words if t_start <= float(w["t"]) < t_end]

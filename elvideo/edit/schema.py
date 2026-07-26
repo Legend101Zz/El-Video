@@ -93,14 +93,41 @@ class OverlayTextOp(BaseModel):
         return self
 
 
+class ReframeOp(BaseModel):
+    """Reframe the output to a social aspect ratio.
+
+    ``mode="subject"`` uses each beat's ``crop_center`` from the index;
+    ``mode="center"`` ignores it and crops centrally.
+    """
+
+    op: Literal["reframe"]
+    aspect: Literal["9:16", "1:1", "4:5", "16:9"] = "9:16"
+    mode: Literal["subject", "center"] = "subject"
+
+
+class MusicOp(BaseModel):
+    """Lay a music bed under the dialogue.
+
+    Use licensed or royalty-free tracks only — client videos are published.
+    """
+
+    op: Literal["music"]
+    track: str = Field(min_length=1, description="path to an audio file")
+    gain_db: float = Field(default=-18.0, le=0.0, description="bed level, dB relative")
+    duck: bool = Field(default=True, description="sidechain-duck the bed under speech")
+
+
 Op = Annotated[
-    KeepOp | CutOp | ReorderOp | RemoveSilenceOp | RemoveFillerOp | CaptionOp | OverlayTextOp,
+    KeepOp | CutOp | ReorderOp | RemoveSilenceOp | RemoveFillerOp | CaptionOp
+    | OverlayTextOp | ReframeOp | MusicOp,
     Field(discriminator="op"),
 ]
 
 # v2 op names reserved so plans stay forward-compatible; emitting them is an error in v1.
+# `reframe` and `music` graduated to v1: the Phase 1 deliverable is a vertical
+# clip with a music bed, so neither can wait.
 RESERVED_V2_OPS = frozenset(
-    {"reframe", "music", "duck", "broll", "image_insert", "brand_overlay", "pixel_edit"}
+    {"duck", "broll", "image_insert", "brand_overlay", "pixel_edit"}
 )
 
 

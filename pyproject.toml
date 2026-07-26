@@ -40,3 +40,6 @@ include = ["elvideo*"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.pytest.ini_options]
+markers = ["slow: runs ffmpeg or a model; deselect with -m 'not slow'"]

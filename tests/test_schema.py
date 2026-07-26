@@ -27,9 +27,20 @@ def test_empty_ops_rejected():
 
 def test_v2_op_rejected(tmp_path):
     p = tmp_path / "plan.json"
-    p.write_text('{"ops": [{"op": "reframe", "ratio": "9:16"}]}')
+    p.write_text('{"ops": [{"op": "pixel_edit", "prompt": "make it snow"}]}')
     with pytest.raises(ValueError, match="reserved for v2"):
         EditPlan.load(str(p))
+
+
+def test_reframe_and_music_are_v1_ops(tmp_path):
+    """Both graduated from v2: the Phase 1 deliverable needs them."""
+    p = tmp_path / "plan.json"
+    p.write_text(
+        '{"ops": [{"op": "reframe", "aspect": "9:16"},'
+        ' {"op": "music", "track": "bed.mp3"}]}'
+    )
+    plan = EditPlan.load(str(p))
+    assert [op.op for op in plan.ops] == ["reframe", "music"]
 
 
 def test_caption_requires_text():
