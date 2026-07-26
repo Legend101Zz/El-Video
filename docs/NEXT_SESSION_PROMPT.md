@@ -8,12 +8,23 @@
 
 ---
 
-You are continuing **CUTWORK / El-Video**. Read these three files before doing
+You are continuing **CUTWORK / El-Video**. Read these four files before doing
 anything, in this order:
 
 1. `docs/ARCHITECTURE_V2.md` — the design you are implementing
-2. `docs/RESEARCH_2026-07.md` — the evidence behind every decision in it
-3. `AGENT.md` — the existing contract, still correct
+2. `docs/HYPOTHESIS.md` — the falsifiable claims under it, and the amendments
+   that supersede parts of ARCHITECTURE_V2
+3. `docs/RESEARCH_2026-07.md` — the evidence behind both
+4. `AGENT.md` — the existing contract, still correct
+
+**Amendments from HYPOTHESIS.md that override ARCHITECTURE_V2:**
+
+- Slot durations are **3–5s**, not 1.5–5s; sample video at **2fps**, not 1fps.
+  These are CutClaw's shipped defaults and they have user studies behind them.
+- Add **style templates** (YAML: segment duration, pacing, text placement,
+  mood), borrowed from `poseljacob/agentic-video-editor`.
+- The binding preview is a **product surface**, not a debug dump —
+  `elvideo plan --explain` must be built as a first-class command.
 
 ## Where things stand
 
@@ -147,3 +158,32 @@ rather than automatic. **Build this before anything in Step 3.**
 Do **not** start Step 3 (storyboard/bind) this session. It depends on knowing
 whether the Gemini index is good enough to retrieve against, and you will not
 know that until Steps 0–2 are done and measured.
+
+## Then, before Step 3: test H2
+
+The whole binding design rests on one factual claim (`HYPOTHESIS.md` H2):
+**retrieval at beat granularity beats retrieval at shot granularity**, so we do
+not need a stronger retriever, only a better atom.
+
+The number to beat is VideoAgent's **Recall@1 44–49%** on this exact task.
+
+Cheapest possible test, roughly a day:
+
+1. Take 5 jobs (the fixture corpus in ARCHITECTURE_V2 §8).
+2. Write 10 slot queries per job in the `wants` + `intent` form.
+3. Hand-label the correct beat for each.
+4. Run hard-predicate filter + text-embedding rank. Measure Recall@1 and
+   unbound rate.
+
+- **Above 49%** → the architecture is sound, build Step 3 out.
+- **Around 30%** → no amount of storyboard structure rescues it. Stop and
+  rethink retrieval before writing more code.
+
+Supporting evidence that this should work: SVHighlights' TF-SELECTOR
+(training-free, segment-level, merges adjacent shots by transcript) beat trained
+VTG baselines, and it is almost exactly our `derive_beats`. And our own
+measurement — deriving beats from the transcript took speech-completeness from
+9% to 96% on the same footage with the same models.
+
+Report the number honestly either way. A negative result here is worth more than
+another week of building on an untested assumption.
