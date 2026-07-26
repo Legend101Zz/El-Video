@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 
 
@@ -16,25 +17,40 @@ def cmd_index(args: argparse.Namespace) -> int:
 
     idx = build_index(
         args.input,
+        transcriber=args.transcriber,
         whisper_model=args.whisper_model,
-        captioner=args.captioner,
-        fps_sample=args.fps_sample,
+        understander=args.understander,
+        snap_tolerance_s=args.snap_tolerance,
+        score_quality=not args.no_quality,
     )
     write_index(idx, args.output)
-    print(f"wrote {args.output}: {len(idx['shots'])} shots, {idx['duration']:.1f}s")
+    complete = sum(1 for b in idx["beats"] if b["speech_complete"])
+    print(
+        f"wrote {args.output}: {len(idx['beats'])} beats "
+        f"({complete} speech-complete), {idx['duration']:.1f}s, "
+        f"understander={idx['provider']}"
+    )
     return 0
 
 
 def cmd_query(args: argparse.Namespace) -> int:
-    # TODO(kimi): rank shots by substring/keyword match over transcript+caption+tags.
+    """Substring search across everything textual on a beat."""
     with open(args.index) as fh:
         idx = json.load(fh)
-    q = args.text.lower()
-    hits = [
-        s for s in idx["shots"]
-        if q in (s.get("transcript", "") + " " + s.get("caption", "")).lower()
-        or any(q in t.lower() for t in s.get("tags", []))
-    ]
+    needle = args.text.lower()
+    units = idx.get("beats") or idx.get("shots") or []
+    hits = []
+    for beat in units:
+        haystack = " ".join([
+            beat.get("transcript", ""),
+            beat.get("summary", ""),
+            beat.get("visual", ""),
+            beat.get("caption", ""),           # pre-beat indexes
+            " ".join(beat.get("topics", [])),
+            " ".join(beat.get("tags", [])),    # pre-beat indexes
+        ]).lower()
+        if needle in haystack:
+            hits.append(beat)
     print(json.dumps(hits, indent=2))
     return 0
 
@@ -91,13 +107,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="elvideo", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pi = sub.add_parser("index", help="build the shot-level text index")
+    pi = sub.add_parser("index", help="build the beat-level text index")
     pi.add_argument("input")
-    pi.add_argument("-o", "--output", default="footage_index.json")
+    pi.add_argument("-o", "--output", default="beat_index.json")
+    pi.add_argument("--transcriber", default="faster-whisper",
+                    choices=["faster-whisper", "whisper", "chirp", "none"])
     pi.add_argument("--whisper-model", default="small",
                     choices=["tiny", "base", "small", "medium"])
-    pi.add_argument("--captioner", default="moondream")
-    pi.add_argument("--fps-sample", type=float, default=None)
+    pi.add_argument("--understander", default="gemini",
+                    choices=["gemini", "none"],
+                    help="'none' runs fully offline with no credentials")
+    pi.add_argument("--snap-tolerance", type=float, default=1.5,
+                    help="max seconds a beat boundary may move to reach a sentence end")
+    pi.add_argument("--no-quality", action="store_true",
+                    help="skip the local per-beat keyframe quality score")
     pi.set_defaults(func=cmd_index)
 
     pq = sub.add_parser("query", help="search the index")
@@ -108,14 +131,14 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("render", help="apply an edit-plan and render")
     pr.add_argument("input")
     pr.add_argument("plan")
-    pr.add_argument("-i", "--index", default="footage_index.json")
+    pr.add_argument("-i", "--index", default="beat_index.json")
     pr.add_argument("-o", "--output", default="out.mp4")
     pr.set_defaults(func=cmd_render)
 
     pv = sub.add_parser("validate", help="run hard-gate validators")
     pv.add_argument("output", help="rendered video to validate")
     pv.add_argument("--plan", required=True)
-    pv.add_argument("-i", "--index", default="footage_index.json")
+    pv.add_argument("-i", "--index", default="beat_index.json")
     pv.add_argument("--brand", default=None, help="brand.yaml")
     pv.add_argument("--facts", default=None, help="allowed_facts.txt")
     pv.set_defaults(func=cmd_validate)
@@ -123,9 +146,50 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _format_validation_error(exc: Exception) -> str:
+    """Compress a pydantic ValidationError into one line an agent can read."""
+    errors = getattr(exc, "errors", None)
+    if not callable(errors):
+        return str(exc)
+    parts = []
+    for err in errors():
+        loc = ".".join(str(x) for x in err.get("loc", ()))
+        msg = err.get("msg", "")
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(parts) or str(exc)
+
+
 def main(argv: list[str] | None = None) -> int:
+    """Run one CLI command.
+
+    Input errors (bad plan, unrenderable plan, missing file) are reported as a
+    single line on stderr with a non-zero exit so an agent's fix-loop can read
+    the reason. Genuine internal bugs still raise, so they stay debuggable.
+    """
+    from elvideo.edit.render import PlanError
+
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except PlanError as exc:
+        print(f"PLAN ERROR: {exc}", file=sys.stderr)
+        return 1
+    except json.JSONDecodeError as exc:
+        print(f"INPUT ERROR: malformed JSON: {exc}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as exc:
+        print(f"INPUT ERROR: {exc.filename}: file not found", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        # pydantic's ValidationError subclasses ValueError, as do the schema's
+        # own reserved-op and range checks.
+        print(f"PLAN ERROR: {_format_validation_error(exc)}", file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or b"").decode(errors="replace").strip().splitlines()
+        tail = detail[-1] if detail else f"exit {exc.returncode}"
+        print(f"RENDER ERROR: ffmpeg failed: {tail}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

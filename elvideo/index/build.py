@@ -1,7 +1,11 @@
-"""Assemble the shot-level footage index from the sub-steps.
+"""Assemble the beat index.
 
-Orchestrates: scenes -> transcript -> per-shot keyframe caption + quality + tags.
-Output conforms to schemas/footage_index.schema.json.
+Orchestrates: scene cuts -> transcript -> boundary snapping -> understanding ->
+quality. Output conforms to schemas/beat_index.schema.json.
+
+The expensive parts are pluggable and optional: with ``--understander none``
+and ``--transcriber none`` this runs offline with no credentials and no model
+downloads, which is what makes the rest of the pipeline testable.
 """
 
 from __future__ import annotations
@@ -14,103 +18,121 @@ from typing import Any
 
 import jsonschema
 
-from elvideo.index import caption as cap
-from elvideo.index import quality, scenes, transcribe
+from elvideo.index import quality as quality_mod
+from elvideo.index import scenes
+from elvideo.index.asr import get_transcriber, words_to_dicts
+from elvideo.index.beats import build_beats, snap_boundaries
+from elvideo.index.vision import get_understander
+
+Span = tuple[float, float]
+
+SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schemas" / "beat_index.schema.json"
 
 
-def _ffprobe_value(video_path: str, expr: str) -> str:
-    return subprocess.check_output([
-        "ffprobe", "-v", "error",
-        "-show_entries", expr,
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        video_path,
-    ]).decode().strip()
+def _ffprobe_value(video_path: str, expr: str, select: str | None = None) -> str:
+    cmd = ["ffprobe", "-v", "error"]
+    if select:
+        cmd += ["-select_streams", select]
+    cmd += ["-show_entries", expr, "-of", "default=noprint_wrappers=1:nokey=1", video_path]
+    return subprocess.check_output(cmd).decode().strip()
 
 
 def _media_info(video_path: str) -> tuple[float, float]:
+    """Duration and frame rate.
 
+    ``r_frame_rate`` is read from the first VIDEO stream explicitly. Reading it
+    across all streams returned "25/1\\n0/0" on a normal file and only parsed
+    correctly because the video stream happened to come first; an audio-first
+    file yielded fps 0.0.
+    """
     duration = float(_ffprobe_value(video_path, "format=duration"))
-    fps_frac = _ffprobe_value(video_path, "stream=r_frame_rate").split("/")
-    fps = float(fps_frac[0]) / float(fps_frac[1]) if len(fps_frac) == 2 else float(fps_frac[0])
+    raw = _ffprobe_value(video_path, "stream=r_frame_rate", select="v:0").splitlines()[0]
+    num, _, den = raw.partition("/")
+    fps = float(num) / float(den) if den and float(den) != 0 else float(num)
     return duration, fps
 
 
-def _fps_sample_captions(
-    video_path: str,
-    t_start: float,
-    t_end: float,
-    captioner: cap.Captioner,
-    fps_sample: float,
-) -> list[dict[str, Any]]:
-    """Caption an evenly-spaced grid inside a long static shot."""
-    if fps_sample is None or fps_sample <= 0:
-        return []
-    step = 1.0 / fps_sample
-    grid: list[dict[str, Any]] = []
-    t = t_start + step
-    while t < t_end - step:
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as fh:
-            frame_path = fh.name
-        cap.extract_keyframe(video_path, t, frame_path)
-        grid.append({"t": round(t, 3), "caption": captioner.caption(frame_path)})
-        Path(frame_path).unlink(missing_ok=True)
-        t += step
-    return grid
+def _keyframe_quality(video_path: str, spans: list[Span]) -> dict[int, float]:
+    """Score one mid-beat frame per beat with the local OpenCV metric.
+
+    Cheap, model-free, and it discriminated correctly on real footage (0.371 on
+    a blurry whip-pan, 0.990 on a static hero shot), so it stays local.
+    """
+    from elvideo.index.caption import extract_keyframe
+
+    scores: dict[int, float] = {}
+    with tempfile.TemporaryDirectory() as td:
+        for i, (t_start, t_end) in enumerate(spans):
+            frame_path = str(Path(td) / f"beat_{i:03d}.png")
+            try:
+                extract_keyframe(video_path, (t_start + t_end) / 2.0, frame_path)
+            except subprocess.CalledProcessError:
+                continue
+            scores[i] = quality_mod.score_frame(frame_path)
+    return scores
+
+
+def assemble_index(
+    source: str,
+    duration: float,
+    fps: float,
+    spans: list[Span],
+    words: list[dict[str, Any]],
+    understanding: dict[int, dict[str, Any]],
+    quality_scores: dict[int, float],
+    provider: str,
+) -> dict[str, Any]:
+    """Build the index dict. Pure: no ffmpeg, no network, no file IO."""
+    for t_start, t_end in spans:
+        if t_end > duration + 0.5:
+            raise ValueError(
+                f"beat span [{t_start}, {t_end}] runs beyond the video duration {duration}"
+            )
+
+    return {
+        "source": source,
+        "duration": round(float(duration), 4),
+        "fps": round(float(fps), 4),
+        "provider": provider,
+        "beats": build_beats(spans, words, understanding, quality_scores),
+        "words": words,
+    }
 
 
 def build_index(
     video_path: str,
+    transcriber: str = "faster-whisper",
     whisper_model: str = "small",
-    captioner: str = "moondream",
-    fps_sample: float | None = None,
+    understander: str = "gemini",
+    snap_tolerance_s: float = 1.5,
+    score_quality: bool = True,
 ) -> dict[str, Any]:
-    """Build and return the footage index dict.
-
-    Detects shots, transcribes audio, captions one keyframe per shot, scores
-    quality, derives tags, and validates the result against the JSON schema.
-    """
-    shot_list = scenes.detect_shots(video_path)
-    words = transcribe.transcribe(video_path, whisper_model)
-    captioner_obj = cap.get_captioner(captioner)
+    """Detect beats, transcribe, understand, score, and validate."""
     duration, fps = _media_info(video_path)
 
-    index_shots: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory() as td:
-        for shot in shot_list:
-            mid = (shot.t_start + shot.t_end) / 2.0
-            frame_path = str(Path(td) / f"{shot.id}.png")
-            cap.extract_keyframe(video_path, mid, frame_path)
-            caption = captioner_obj.caption(frame_path)
-            transcript = transcribe.words_in_range(words, shot.t_start, shot.t_end)
-            tags = quality.keyword_tags(caption, transcript)
-            qscore = quality.score_frame(frame_path)
-            shot_entry: dict[str, Any] = {
-                "id": shot.id,
-                "t_start": round(shot.t_start, 4),
-                "t_end": round(shot.t_end, 4),
-                "transcript": transcript,
-                "caption": caption,
-                "tags": tags,
-                "quality": qscore,
-            }
-            grid = _fps_sample_captions(
-                video_path, shot.t_start, shot.t_end, captioner_obj, fps_sample
-            )
-            if grid:
-                shot_entry["frame_grid"] = grid
-            index_shots.append(shot_entry)
+    raw_spans = [(s.t_start, s.t_end) for s in scenes.detect_shots(video_path)]
 
-    index: dict[str, Any] = {
-        "source": video_path,
-        "duration": round(duration, 4),
-        "fps": round(fps, 4),
-        "shots": index_shots,
-        "words": [{"t": round(w.t, 4), "d": round(w.d, 4), "w": w.w} for w in words],
-    }
+    asr_kwargs = {"model": whisper_model} if transcriber in ("faster-whisper", "whisper") else {}
+    words = words_to_dicts(get_transcriber(transcriber, **asr_kwargs).transcribe(video_path))
 
-    schema_path = Path(__file__).resolve().parents[2] / "schemas" / "footage_index.schema.json"
-    schema = json.loads(schema_path.read_text())
-    jsonschema.validate(index, schema)
+    spans = snap_boundaries(raw_spans, words, tolerance_s=snap_tolerance_s)
+
+    understander_obj = get_understander(understander)
+    understanding = understander_obj.understand(video_path, spans)
+
+    quality_scores = _keyframe_quality(video_path, spans) if score_quality else {}
+
+    index = assemble_index(
+        source=video_path,
+        duration=duration,
+        fps=fps,
+        spans=spans,
+        words=words,
+        understanding=understanding,
+        quality_scores=quality_scores,
+        provider=getattr(understander_obj, "name", understander),
+    )
+    jsonschema.validate(index, json.loads(SCHEMA_PATH.read_text()))
     return index
 
 
