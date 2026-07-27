@@ -161,29 +161,60 @@ know that until Steps 0–2 are done and measured.
 
 ## Then, before Step 3: test H2
 
-The whole binding design rests on one factual claim (`HYPOTHESIS.md` H2):
-**retrieval at beat granularity beats retrieval at shot granularity**, so we do
-not need a stronger retriever, only a better atom.
+The whole binding design rests on one claim (`HYPOTHESIS.md` H2): **retrieve at
+beat granularity, then trim to frames within the chosen beat** — two stages, two
+granularities.
 
-The number to beat is VideoAgent's **Recall@1 44–49%** on this exact task.
+**Do not benchmark against a published number.** An earlier draft of this file
+told you to beat VideoAgent's Recall@1 of 44–49%. That was wrong: CineBench
+(2604.10456) evaluates VideoAgent directly and scores it *worst of every method
+tested* — Precision 17.86, ESR 47.60%, below plain Gemini. Those figures live on
+incompatible datasets. Run an A/B against yourself instead.
 
 Cheapest possible test, roughly a day:
 
 1. Take 5 jobs (the fixture corpus in ARCHITECTURE_V2 §8).
 2. Write 10 slot queries per job in the `wants` + `intent` form.
 3. Hand-label the correct beat for each.
-4. Run hard-predicate filter + text-embedding rank. Measure Recall@1 and
-   unbound rate.
+4. Run **two** configurations over identical footage, index and models:
+   - **A** single-stage — retrieve at shot granularity, use the shot as-is
+   - **B** two-stage — retrieve at beat granularity, then trim inside the beat
+5. Report Recall@1 and unbound rate for both.
 
-- **Above 49%** → the architecture is sound, build Step 3 out.
-- **Around 30%** → no amount of storyboard structure rescues it. Stop and
-  rethink retrieval before writing more code.
+- **B clearly beats A** → architecture sound, build Step 3 out.
+- **B ≈ A** → the split is not earning its complexity; simplify.
+- **Both poor absolutely** → rethink retrieval first. Calibration: AutoCut, a
+  model purpose-trained on 700K advertisements, gets **0.1071** clip-rank
+  accuracy. Do not assume a high absolute number is reachable.
 
-Supporting evidence that this should work: SVHighlights' TF-SELECTOR
-(training-free, segment-level, merges adjacent shots by transcript) beat trained
-VTG baselines, and it is almost exactly our `derive_beats`. And our own
-measurement — deriving beats from the transcript took speech-completeness from
-9% to 96% on the same footage with the same models.
+Supporting evidence: SVHighlights' TF-SELECTOR (training-free, segment-level,
+merges adjacent shots by transcript) beat *trained* VTG baselines, and it is
+almost exactly our `derive_beats`. And our own measurement — deriving beats from
+the transcript took speech-completeness from 9% to 96% on the same footage with
+the same models.
 
 Report the number honestly either way. A negative result here is worth more than
-another week of building on an untested assumption.
+another week building on an untested assumption.
+
+## Cheaper and possibly more important: measure context retention
+
+**AgenticVBench (2605.27705)** evaluated 7 frontier models across 5 harnesses —
+**Claude Code, Codex CLI, Gemini CLI, OpenCode, OpenClaw**, i.e. exactly this
+setup — on 100 real post-production tasks. On **Repurpose** (long video → short
+deliverable, our exact task) the best agent scored **0.30 against a human 0.95**,
+the worst gap of four task families.
+
+And **83% of Repurpose failures were long-context information loss.** Not
+retrieval. Not planning. Not taste. The agent loses track of what it saw.
+
+That is the strongest available argument for this whole architecture: a
+persisted text index read in small pieces means the agent never holds the video
+in context, which structurally removes the dominant failure mode.
+
+**Test it directly, half a day:** ask factual questions about beat 27 of a
+15-minute video, once with the index on disk and once with the video in context.
+If the index wins clearly, that is the most defensible claim this project has —
+and it is worth putting in the XPRIZE narrative.
+
+Also worth noting: within-model **harness variation reached 20pp**. Which
+harness you run under matters nearly as much as the model.

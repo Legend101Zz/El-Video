@@ -45,14 +45,26 @@ a real beat to each slot.
 - **Iteration is cheap.** "Make it punchier" rewrites the storyboard and
   re-binds. It does not re-index. Re-indexing is the expensive part and it is
   now touched once per asset, ever.
-- **The repair loop has a target.** Published retrieval is Recall@1 44–49%
-  (VideoAgent). We must assume roughly half of first-pass bindings are wrong.
-  Repair operates on bindings — a text artifact — never on pixels.
+- **The repair loop has a target.** Retrieval for this task is weak everywhere
+  it has been measured, so assume a large share of first-pass bindings are
+  wrong. Repair operates on bindings — a text artifact — never on pixels.
 
 This is a synthesis, not an invention: VideoAgent and CutClaw both plan shots
 before selecting footage. What is ours is making the **binding a first-class,
 persisted, checkable artifact** with a deterministic gate ladder over it, rather
 than an internal step inside an agent loop.
+
+> **The strongest evidence for this shape arrived after the doc was written.**
+> AgenticVBench (2605.27705) evaluated 7 frontier models across 5 harnesses —
+> including Claude Code, Codex CLI and OpenCode, i.e. exactly this setup — on
+> 100 real post-production tasks. On **Repurpose** (long video → short
+> deliverable, our exact task) the best agent scored **0.30 against a human
+> 0.95**, the worst of four task families. And **83% of those failures were
+> long-context information loss** — not retrieval, not planning, not taste.
+>
+> A persisted text index read in small pieces means the agent never holds the
+> video in context at all, which structurally removes the dominant failure mode.
+> See `HYPOTHESIS.md` Correction 3.
 
 ---
 
@@ -288,7 +300,12 @@ New ops needed: `image_insert` (already reserved) and `transition`.
 
 ## 4. Retrieval
 
-Assume it is the weakest link — VideoAgent's own Recall@1 is 44–49%.
+Assume it is the weakest link. Every measurement available says so, though no
+two are on comparable datasets: VideoAgent reports Recall@1 44–49% on
+Shot2Story yet scores Precision 17.86 on CineBench (below plain Gemini's 30.88);
+AutoCut, purpose-trained on 700K advertisements, reaches 0.1071 clip-rank
+accuracy. Treat all of these as evidence that retrieval is hard, and none of
+them as a target.
 
 - **Hybrid, not pure vector.** Hard predicate filter first (exact, explainable),
   embedding rank second. A pure-embedding system cannot answer "no beat has
@@ -386,8 +403,10 @@ Without this we are guessing. Build it early, it is cheap.
 - **Fixture corpus:** 5 jobs — a talking-head review, a silent product shoot, a
   mixed video+images set, a multi-video set, a no-music set.
 - **Binding accuracy:** slot → beat, human-labelled once. Report Recall@1 and
-  unbound rate. **Publish our number against VideoAgent's 44–49%.** If we cannot
-  beat it we should know that before the deadline, not after.
+  unbound rate, the latter as **ARR** (Adversarial Rejection Rate, per
+  CineBench). **Benchmark against our own single-stage baseline, not a published
+  figure** — cross-dataset numbers are not comparable. Publish ours regardless;
+  nobody else publishes their own failure rate.
 - **Gate yield:** how many Tier 0/1 failures per job, and how many the repair
   loop fixes. This is the autonomy ratio your XPRIZE narrative needs.
 - **Human rating:** 1–5 on watchability and professionalism, against the
@@ -419,9 +438,10 @@ finished typing their prompt.
 
 ## 10. Honest risks
 
-1. **Retrieval may not clear 50%.** Published SOTA on this exact task is 44–49%
-   Recall@1. Our hybrid filter should help because our `wants` predicates are
-   exact, but this is a bet. §8 exists to measure it early.
+1. **Retrieval may be poor in absolute terms.** Reported figures across the
+   literature are low and mutually incomparable (see §4). Our hybrid filter
+   should help because the `wants` predicates are exact, but this is a bet.
+   §8 exists to measure it early, as an A/B against ourselves.
 2. **"Awe" is mostly the music grid.** If beat-sync is wrong, nothing else
    rescues it. Build and verify the grid before anything else in v2.
 3. **The planner will hallucinate intent.** LAVE observed it directly. The

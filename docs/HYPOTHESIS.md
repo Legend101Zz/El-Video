@@ -59,11 +59,23 @@ it costs nothing extra to emit — the binding artifact exists anyway.
 
 ---
 
-## H2 — The bottleneck is segment granularity, not retrieval strength
+## H2 — Retrieve coarse, trim fine *(revised — see §Corrections)*
 
-**Claim.** Published retrieval numbers are bad because the *unit* being
-retrieved is wrong, not because the retrievers are weak. Fix the atom and
-retrieval gets easier without a better model.
+**Claim.** Published retrieval numbers are bad partly because the *unit* being
+retrieved is wrong. Retrieve at beat granularity, then trim to frames *within*
+the chosen beat. Using one granularity for both stages is the mistake.
+
+> **Revised after a second reading pass.** The original claim was "a coarser
+> atom is simply better." HIVE (2507.02790) reports the opposite pressure: its
+> scene-level segmentation "may reduce the flexibility of editing" compared to
+> shot-level. Both are true, acting on different stages — coarse helps
+> *finding*, fine helps *trimming*. VideoAgent and CutClaw both split it exactly
+> this way, which the first pass under-weighted. The architecture does not
+> change (ARCHITECTURE_V2 §3 Stage 4 is already filter → rank → trim); only the
+> justification does.
+>
+> See also **Correction 3**: the deeper bottleneck is neither granularity nor
+> retriever strength, but **long-context retention**.
 
 **Evidence, three independent sources pointing the same way:**
 
@@ -84,13 +96,17 @@ retrieval gets easier without a better model.
 TF-SELECTOR's method is, independently, almost exactly `derive_beats`. That is
 the strongest external validation this project has.
 
-**What it predicts.** Our Recall@1 at beat granularity should beat VideoAgent's
-**44–49%** at shot granularity, using nothing more exotic than text embeddings
-plus hard predicate filters.
+**What it predicts.** ~~Our Recall@1 at beat granularity should beat
+VideoAgent's 44–49% at shot granularity.~~ **See Correction 1 — that target was
+invalid.** Revised prediction: on *our own* labelled set, two-stage
+beat-retrieve-then-frame-trim beats single-stage shot retrieval on the same
+footage with the same models. Compare against ourselves, not a foreign dataset.
 
 **How to falsify.** Build the eval harness (ARCHITECTURE_V2 §8), label 5 jobs,
-measure. If we land at or below 45%, H2 is wrong and retrieval genuinely needs
-better models.
+and run the two-stage config (B) against a single-stage shot baseline (A) over
+identical footage. If B ≈ A, the split is not earning its complexity. Judge on
+the A/B delta, not an absolute threshold — see Correction 1 for why absolute
+targets borrowed from other datasets are meaningless here.
 
 **This is the riskiest claim in the document and the cheapest to test. Test it first.**
 
@@ -198,9 +214,134 @@ marketing.
    Segment duration, pacing, text placement, mood as a reusable YAML object.
    That is a cheap, obvious win — steal it.
 5. **AgenticVBench (2605.27705)** evaluated agents on real post-production and
-   concluded they "do not complete real-world post-production tasks"
-   effectively. Sobering, and worth quoting internally whenever optimism creeps
-   in.
+   found large gaps to human performance. See §Corrections for the actual
+   numbers — they are worse than this line originally implied, and they are
+   measured on our exact harness.
+
+---
+
+## Corrections — second reading pass, 2026-07-26
+
+The first pass read five papers in full and cited several more from search
+snippets alone. This pass read the ones that had been cited without being read.
+Two of them contradict first-pass claims.
+
+### Correction 1 — the H2 benchmark target was invalid
+
+The first pass set H2's target as "beat VideoAgent's Recall@1 of 44–49%."
+
+**CineBench (2604.10456) evaluates VideoAgent directly, and it scores worst of
+every method tested** — below plain Gemini:
+
+| Method | Precision | F1 | TCS | ESR | ARR | CQ |
+|---|---|---|---|---|---|---|
+| Claude | 16.24 | 20.29 | 18.61% | 63.84% | 12.31% | 8.21 |
+| Gemini | 30.88 | 41.59 | 37.41% | 74.11% | 23.85% | 8.67 |
+| LAVE | 38.22 | 44.60 | 35.37% | 70.34% | 40.28% | 8.53 |
+| MetaGPT | 43.71 | 55.73 | 46.21% | 85.93% | 52.31% | 8.85 |
+| VideoAgent | 17.86 | 18.84 | 21.35% | **47.60%** | 63.31% | 7.34 |
+| **CineAgents** | **62.43** | **64.13** | **52.09%** | **92.76%** | **87.23%** | **9.01** |
+
+44–49% and 17.86 are numbers on incompatible datasets; neither is a meaningful
+target for us. **Do not benchmark against a foreign dataset.** Build our own
+labelled set, publish our own number, and report it as ours alone.
+
+CineBench itself is well-constructed and worth knowing: 500+
+instruction-compilation pairs from 70+ films, instructions written by
+professional editors after viewing the complete film, Cohen's κ = 0.61.
+
+### Correction 2 — H2 was too coarse
+
+Folded into H2 above. Short version: HIVE reports that scene-level segmentation
+*reduces editing flexibility* versus shot-level, which is the opposite pressure
+to the one H2 originally claimed. Resolution: retrieve coarse, trim fine.
+
+### Correction 3 — the real bottleneck is context retention, not retrieval
+
+**AgenticVBench (2605.27705)** is the most actionable finding in either pass.
+100 tasks across Assembly (18), Repair (18), Sequencing (28) and **Repurpose
+(36 — our exact task)**. Evaluated across **7 frontier models × 5 harnesses**,
+and the harnesses are **Claude Code, Codex CLI, Gemini CLI, OpenCode,
+OpenClaw** — the exact setup this project runs on.
+
+| Family | Best agent | Human | Gap |
+|---|---|---|---|
+| Assembly | 0.38 | 0.81 | 43pp |
+| Repair | 0.30 | ~0.55 | 25pp |
+| Sequencing | ~0.32 | ~0.75 | 43pp |
+| **Repurpose** | **0.30** | **0.95** | **65pp** |
+
+Repurpose — long video into a short deliverable — is the **worst** of the four.
+
+Failure taxonomy for Repurpose:
+
+| Failure mode | Share |
+|---|---|
+| **Long-context information loss** | **83%** |
+| Temporal reasoning errors | 11% |
+| Modality misalignment | 10% |
+| Hallucinated grounding | 6% |
+
+**83% of failures on our exact task are the agent losing track of what it saw** —
+not retrieval, not planning, not taste.
+
+This is the strongest available argument *for* this architecture. A persisted
+external text index that the agent reads in small pieces structurally removes
+the dominant failure mode, because the agent never holds the video in context at
+all. It also reframes H2: the bottleneck was never really granularity or
+retriever strength, it is **context retention**, and a file on disk is the fix.
+
+Also worth measuring: **within-model harness variation reaches 20pp** on
+Assembly. The harness matters nearly as much as the model.
+
+### New support for H1
+
+CineBench devotes **30% of its samples to an adversarial set** testing whether a
+system will refuse factually impossible requests, scored as **Adversarial
+Rejection Rate**. CineAgents 87.23%, MetaGPT 52.31%, LAVE 40.28%, Gemini 23.85%,
+Claude 12.31%.
+
+**Our "unbound slot" is exactly adversarial rejection.** H1 now has a published,
+measured, differentiating metric behind it rather than only an argument. Report
+unbound-rate as ARR and compare against that spread.
+
+### Other findings from this pass
+
+- **HIVE (2507.02790) ablation: highlight detection is the single biggest
+  component.** VEI 4.01 → **2.74** without it, versus 3.38 without boundary
+  selection and 3.51 without pruning. In our schema that is the `interest`
+  field — currently **0.0 on every beat** because Gemini has never run. Another
+  reason Step 0 is the blocker.
+- **HIVE vs human:** VEI 4.01 vs 6.35; naive end-to-end baselines scored
+  0.54–1.14. Structure closes most of the gap to naive, not to human.
+- **HIVE limitation:** "not compatible with editing techniques such as
+  flashbacks or non-linear storytelling."
+- **AutoCut (2603.28366) is not agentic** — a trained model (RQVAE tokenisation,
+  700K ads, FAISS retrieval). Its **Clips Rank Accuracy is 0.1071**. A
+  purpose-trained model on 700K advertisements achieves ~11% clip-ranking
+  accuracy. Sobering calibration for anyone expecting retrieval to be easy. Its
+  cost figure is striking: **$0.015 vs $2.50 per 100 videos** against a GPT-4o
+  pipeline.
+- **CineAgents' two named failure modes** are useful vocabulary: *contextual
+  collapse* (shot captions redundant or inaccurate, model loses broader context)
+  and *temporal fragmentation* (matching isolated content, producing clips with
+  no narrative flow).
+- **SPAgent (2411.18983)** — read at last. Three phases: decoupled intent
+  recognition → principle-guided route planning → capability-based model
+  selection. No hard numbers available. Lower value than its prominence in the
+  dossier suggests; deprioritise.
+
+### Honest status of the reading
+
+**Read in full, numbers extracted (9):** LAVE, 2509.16811, VideoAgent, CutClaw,
+SVHighlights, AgenticVBench, CineBench/CineAgents, HIVE, AutoCut.
+
+**Abstract only (2):** EGAgent, SPAgent.
+
+**Cited but never read (8):** Co-Edit, IVEBench, VEFX-Bench, JAVEdit, UniVBench,
+VideoWeaver, LVSum, MarkIt (PDF extraction yielded no numbers). These should be
+read or dropped from the citation lists — they are currently carrying more
+authority than the reading behind them justifies.
 
 ---
 
@@ -219,9 +360,12 @@ Concrete amendments, in priority order:
 4. **Add TF-SELECTOR-style segment merging**: merge adjacent beats sharing
    semantic content before scoring. We already merge on transcript; extend to
    merge on topic continuity.
-5. **Publish our own numbers.** Binding Recall@1, unbound rate, gate yield,
-   fraction-usable-without-editing. Against Opus Clip's 60–70% and VideoAgent's
-   44–49%.
+5. **Publish our own numbers.** Binding Recall@1, unbound rate (report it as
+   **ARR**, per CineBench), gate yield, fraction-usable-without-editing. Compare
+   against our own single-stage baseline — *not* against VideoAgent's 44–49%,
+   which Correction 1 shows is not a comparable figure. Opus Clip's third-party
+   60–70%-usable is the only external number worth holding ourselves to, because
+   it measures the thing users actually feel.
 6. **Reconsider full autonomy.** OpenMontage's traction and AgenticVBench's
    verdict both point at directable-with-gates rather than fire-and-forget. The
    XPRIZE rewards "AI executing key decisions," not zero humans — and a
@@ -231,28 +375,46 @@ Concrete amendments, in priority order:
 
 ## The one thing to test first
 
-**H2, via the eval harness.** Everything else is architecture that can be
-rearranged. H2 is a factual claim about whether beat-granularity retrieval beats
-shot-granularity retrieval, and it is the load-bearing assumption under the
-whole binding design.
+**H2, via the eval harness — but as an A/B against ourselves, not against a
+published number.** Everything else is architecture that can be rearranged. H2
+is the load-bearing assumption under the whole binding design.
 
-Cost: label 5 jobs by hand, measure Recall@1. Maybe a day.
+Build one labelled set (5 jobs, 10 slot queries each, correct beat hand-marked)
+and run **two** retrieval configurations over the identical footage, index and
+models:
 
-If beats beat 49%, the architecture is sound and we build it out.
-If beats land at 30%, no amount of storyboard structure saves us and we need to
-rethink retrieval before writing another line.
+- **A — single-stage:** retrieve at shot granularity, use the shot as-is.
+- **B — two-stage:** retrieve at beat granularity, then trim to frames inside
+  the chosen beat.
+
+Report Recall@1 and unbound rate for both. Cost: about a day.
+
+- **B clearly beats A** → the architecture is sound, build Step 3 out.
+- **B ≈ A** → the two-stage split is not earning its complexity; simplify.
+- **Both are poor in absolute terms** → retrieval needs rethinking before more
+  code. For calibration on what "poor" means: AutoCut, a model purpose-trained
+  on 700K advertisements, achieves **0.1071** clip-rank accuracy. Do not assume
+  a high absolute number is reachable.
 
 Do that before Step 3.
+
+**Second priority, and cheaper: measure context retention.** Correction 3 says
+83% of failures on this task are long-context information loss. Test it directly
+— ask the agent factual questions about beat 27 of a 15-minute video, once with
+the index on disk and once with the video in context. If the index wins clearly,
+that is the single most defensible claim this project has, and it is a
+half-day's work.
 
 ---
 
 ## Sources added since RESEARCH_2026-07.md
 
 - [SVHighlights: Towards Extremely Long Sport Video Highlight Detection (2606.06926)](https://arxiv.org/html/2606.06926v2)
-- [AgenticVBench: Can AI Agents Complete Real-World Post-Production Tasks? (2605.27705)](https://arxiv.org/pdf/2605.27705)
-- [CineBench / CineAgents: Instruction-driven Cinematic Video Compilation (2604.10456)](https://arxiv.org/abs/2604.10456)
-- [From Long Videos to Engaging Clips (2507.02790)](https://arxiv.org/pdf/2507.02790)
-- [AutoCut: End-to-end advertisement video editing (2603.28366)](https://arxiv.org/pdf/2603.28366)
+- [AgenticVBench: Can AI Agents Complete Real-World Post-Production Tasks? (2605.27705)](https://arxiv.org/html/2605.27705v1)
+- [CineBench / CineAgents: Instruction-driven Cinematic Video Compilation (2604.10456)](https://arxiv.org/html/2604.10456v1)
+- [HIVE: From Long Videos to Engaging Clips (2507.02790)](https://arxiv.org/html/2507.02790v1)
+- [AutoCut: End-to-end advertisement video editing (2603.28366)](https://arxiv.org/html/2603.28366v1)
+- [SPAgent (2411.18983)](https://arxiv.org/abs/2411.18983) — abstract only
 - [IVEBench (2510.11647)](https://arxiv.org/html/2510.11647) · [VEFX-Bench (2604.16272)](https://arxiv.org/abs/2604.16272v2)
 - [OpenMontage](https://github.com/calesthio/OpenMontage) · [HKUDS/VideoAgent](https://github.com/HKUDS/VideoAgent) · [GVCLab/CutClaw](https://github.com/GVCLab/CutClaw) · [poseljacob/agentic-video-editor](https://github.com/poseljacob/agentic-video-editor)
 - [Opus Clip review, tested with real videos (2026)](https://autoposting.ai/blog/opus-clip-alternative)
