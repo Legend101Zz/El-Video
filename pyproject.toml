@@ -17,6 +17,8 @@ dependencies = [
   "pydantic>=2.6",                 # edit-plan schema / validation
   "jsonschema>=4.21",              # validate against schemas/*.json
   "pyyaml>=6.0",                   # brand.yaml for the brand-safe validator
+  "librosa>=0.10",                 # beat/downbeat detection for the slot grid
+  "soundfile>=0.12",               # writing test click tracks
 ]
 
 [project.optional-dependencies]

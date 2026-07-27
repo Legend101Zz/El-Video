@@ -55,6 +55,47 @@ def cmd_query(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_grid(args: argparse.Namespace) -> int:
+    """Build the slot grid — the storyboard's time skeleton."""
+    from elvideo.grid.slots import grid_alignment_error, grid_from_music, grid_from_speech
+
+    if args.music:
+        slots, keypoints = grid_from_music(
+            args.music, args.duration, args.min_slot, args.max_slot
+        )
+        source = args.music
+    else:
+        with open(args.index) as fh:
+            idx = json.load(fh)
+        slots, keypoints = grid_from_speech(
+            idx.get("words", []), args.duration, args.min_slot, args.max_slot
+        )
+        source = f"{args.index} (speech rhythm)"
+
+    error = grid_alignment_error(slots, keypoints)
+    payload = {
+        "source": source,
+        "duration": round(args.duration, 4),
+        "slot_count": len(slots),
+        "alignment_error_s": round(error, 4),
+        "keypoints": [k.as_dict() for k in keypoints] if args.keypoints else None,
+        "slots": [s.as_dict() for s in slots],
+    }
+    if not args.keypoints:
+        payload.pop("keypoints")
+
+    with open(args.output, "w") as fh:
+        json.dump(payload, fh, indent=2)
+
+    on_beat = sum(1 for s in slots[1:] if s.kind != "forced")
+    print(
+        f"wrote {args.output}: {len(slots)} slots, "
+        f"{on_beat}/{max(len(slots) - 1, 1)} boundaries on a keypoint, "
+        f"worst alignment {error * 1000:.0f}ms"
+    )
+    return 0
+
+
 def cmd_render(args: argparse.Namespace) -> int:
     from elvideo.edit.render import render
     from elvideo.edit.schema import EditPlan
@@ -127,6 +168,20 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--no-quality", action="store_true",
                     help="skip the local per-beat keyframe quality score")
     pi.set_defaults(func=cmd_index)
+
+    pg = sub.add_parser("grid", help="build the music-driven slot grid")
+    pg.add_argument("--music", default=None,
+                    help="audio file; omit to fall back to speech rhythm")
+    pg.add_argument("-i", "--index", default="beat_index.json",
+                    help="beat index, used for the speech-rhythm fallback")
+    pg.add_argument("--duration", type=float, required=True,
+                    help="target output duration in seconds")
+    pg.add_argument("--min-slot", type=float, default=3.0)
+    pg.add_argument("--max-slot", type=float, default=5.0)
+    pg.add_argument("--keypoints", action="store_true",
+                    help="include detected keypoints in the output")
+    pg.add_argument("-o", "--output", default="grid.json")
+    pg.set_defaults(func=cmd_grid)
 
     pq = sub.add_parser("query", help="search the index")
     pq.add_argument("index")
